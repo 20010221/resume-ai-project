@@ -1,0 +1,32 @@
+# Web Framework
+fastapi
+uvicorn[standard]
+
+# Database
+supabase
+
+# HTTP Client
+httpx
+
+# File Processing
+python-multipart
+PyPDF2
+python-docx
+openpyxl
+pandas
+
+# Authentication
+python-jose[cryptography]
+passlib[bcrypt]
+
+# Environment
+python-dotenv
+
+# Scheduling
+apscheduler
+
+# Feishu SDK
+lark-oapi
+
+# Async Support
+nest-asyncio

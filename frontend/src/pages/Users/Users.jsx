@@ -1,0 +1,281 @@
+import { useState, useEffect } from 'react'
+import { Table, Button, Modal, Form, Input, message, Popconfirm, Tag, Space, Select, Avatar } from 'antd'
+import { PlusOutlined, DeleteOutlined, KeyOutlined, UserOutlined, SearchOutlined } from '@ant-design/icons'
+import dayjs from 'dayjs'
+import utc from 'dayjs/plugin/utc'
+import axiosInstance from '../../utils/axiosInstance'
+import '../../styles/theme.css'
+
+dayjs.extend(utc)
+
+const { Option } = Select
+
+const Users = () => {
+  const [users, setUsers] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [modalVisible, setModalVisible] = useState(false)
+  const [resetModalVisible, setResetModalVisible] = useState(false)
+  const [resetUsername, setResetUsername] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [searchText, setSearchText] = useState('')
+  const [form] = Form.useForm()
+
+  useEffect(() => {
+    fetchUsers()
+  }, [])
+
+  const fetchUsers = async () => {
+    try {
+      setLoading(true)
+      const response = await axiosInstance.get('/auth/users')
+      setUsers(response.data.users || [])
+    } catch (error) {
+      console.error('获取用户列表失败:', error)
+      message.error('获取用户列表失败')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleAddUser = async (values) => {
+    try {
+      await axiosInstance.post('/auth/register', values)
+      message.success('用户注册成功')
+      setModalVisible(false)
+      form.resetFields()
+      fetchUsers()
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || error.message || '注册失败'
+      message.error(errorMsg)
+    }
+  }
+
+  const handleResetPassword = async () => {
+    if (!resetUsername) {
+      message.error('请输入用户名')
+      return
+    }
+    try {
+      const response = await axiosInstance.post('/auth/reset-password', { username: resetUsername })
+      setNewPassword(response.data.new_password)
+      message.success('密码重置成功')
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || error.message || '重置失败'
+      message.error(errorMsg)
+    }
+  }
+
+  const handleDeleteUser = async (userId) => {
+    try {
+      await axiosInstance.delete(`/auth/users/${userId}`)
+      message.success('用户删除成功')
+      fetchUsers()
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || error.message || '删除失败'
+      message.error(errorMsg)
+    }
+  }
+
+  const getRoleTag = (role) => {
+    const config = {
+      boss: { color: '#EF4444', bg: 'rgba(239,68,68,0.1)', text: 'BOSS' },
+      admin: { color: '#8B5CF6', bg: 'rgba(139,92,246,0.1)', text: '管理员' },
+      director: { color: '#3B82F6', bg: 'rgba(59,130,246,0.1)', text: '总监' },
+      hr: { color: '#10B981', bg: 'rgba(16,185,129,0.1)', text: 'HR' },
+      user: { color: '#9CA3AF', bg: 'rgba(156,163,175,0.1)', text: '用户' },
+    }
+    const c = config[role] || config.user
+    return <Tag style={{ borderRadius: '20px', border: 'none', background: c.bg, color: c.color }}>{c.text}</Tag>
+  }
+
+  const getRoleAvatarColor = (role) => {
+    switch (role) {
+      case 'boss': return 'linear-gradient(135deg, #EF4444, #EC4899)'
+      case 'admin': return 'linear-gradient(135deg, #8B5CF6, #EC4899)'
+      case 'director': return 'linear-gradient(135deg, #3B82F6, #06B6D4)'
+      case 'hr': return 'linear-gradient(135deg, #10B981, #3B82F6)'
+      default: return 'linear-gradient(135deg, #9CA3AF, #6B7280)'
+    }
+  }
+
+  const filteredUsers = users.filter(u => {
+    if (!searchText) return true
+    const search = searchText.toLowerCase()
+    return u.username?.toLowerCase().includes(search)
+  })
+
+  const columns = [
+    {
+      title: '用户名',
+      dataIndex: 'username',
+      key: 'username',
+      render: (username, record) => (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Avatar style={{ background: getRoleAvatarColor(record.role), fontSize: '12px' }}>
+            {username?.charAt(0).toUpperCase()}
+          </Avatar>
+          <span style={{ fontWeight: 500 }}>{username}</span>
+        </div>
+      ),
+    },
+    {
+      title: '角色',
+      dataIndex: 'role',
+      key: 'role',
+      render: (role) => getRoleTag(role),
+    },
+    {
+      title: '创建时间',
+      dataIndex: 'created_at',
+      key: 'created_at',
+      render: (text) => text ? dayjs.utc(text).local().format('YYYY-MM-DD HH:mm') : '-',
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 180,
+      render: (_, record) => (
+        <Space size="small">
+          <Button
+            type="text"
+            icon={<KeyOutlined style={{ color: '#F59E0B' }} />}
+            onClick={() => {
+              setResetUsername(record.username)
+              setNewPassword('')
+              setResetModalVisible(true)
+            }}
+          >
+            重置密码
+          </Button>
+          {record.role !== 'boss' && record.role !== 'admin' && (
+            <Popconfirm
+              title="确定删除该用户？"
+              onConfirm={() => handleDeleteUser(record.id)}
+              okText="确定"
+              cancelText="取消"
+            >
+              <Button type="text" danger icon={<DeleteOutlined />}>
+                删除
+              </Button>
+            </Popconfirm>
+          )}
+        </Space>
+      ),
+    },
+  ]
+
+  return (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 }}>
+        <div>
+          <h1 className="page-title">用户管理</h1>
+          <p className="page-subtitle">管理系统用户账号</p>
+        </div>
+        <Button type="primary" icon={<PlusOutlined />} className="btn-gradient" onClick={() => setModalVisible(true)}>
+          添加用户
+        </Button>
+      </div>
+
+      <div className="card" style={{ padding: '16px', marginBottom: 20 }}>
+        <Input
+          placeholder="搜索用户名..."
+          prefix={<SearchOutlined style={{ color: '#9CA3AF' }} />}
+          value={searchText}
+          onChange={(e) => setSearchText(e.target.value)}
+          style={{ width: 280, borderRadius: 12, border: 'none', background: '#F3F4F6' }}
+          className="search-box"
+        />
+      </div>
+
+      <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+        <Table
+          columns={columns}
+          dataSource={filteredUsers}
+          rowKey="id"
+          loading={loading}
+          pagination={{ pageSize: 10, showTotal: (total) => `共 ${total} 条` }}
+          locale={{ emptyText: "暂无用户数据" }}
+        />
+      </div>
+
+      <Modal
+        title="添加用户"
+        open={modalVisible}
+        onCancel={() => {
+          setModalVisible(false)
+          form.resetFields()
+        }}
+        footer={null}
+      >
+        <Form form={form} onFinish={handleAddUser} layout="vertical">
+          <Form.Item
+            name="username"
+            label="用户名"
+            rules={[
+              { required: true, message: '请输入用户名' },
+              { min: 3, message: '用户名至少3个字符' },
+              { max: 20, message: '用户名最多20个字符' },
+              { pattern: /^[a-zA-Z0-9_]+$/, message: '只能包含字母、数字和下划线' }
+            ]}
+          >
+            <Input prefix={<UserOutlined />} placeholder="请输入用户名" />
+          </Form.Item>
+          <Form.Item
+            name="password"
+            label="密码"
+            rules={[{ required: true, message: '请输入密码' }]}
+          >
+            <Input.Password placeholder="请输入密码" />
+          </Form.Item>
+          <Form.Item
+            name="role"
+            label="角色"
+            rules={[{ required: true, message: '请选择角色' }]}
+            initialValue="hr"
+          >
+            <Select>
+              <Option value="admin">管理员</Option>
+              <Option value="hr">HR</Option>
+              <Option value="director">总监</Option>
+              <Option value="user">普通用户</Option>
+            </Select>
+          </Form.Item>
+          <Form.Item style={{ marginBottom: 0, textAlign: 'right', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button onClick={() => setModalVisible(false)}>取消</Button>
+            <Button type="primary" htmlType="submit" className="btn-gradient">注册</Button>
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="重置密码"
+        open={resetModalVisible}
+        onCancel={() => {
+          setResetModalVisible(false)
+          setResetUsername('')
+          setNewPassword('')
+        }}
+        footer={null}
+      >
+        <p style={{ marginBottom: 16 }}>将为以下用户重置密码：<strong>{resetUsername}</strong></p>
+        <Form layout="vertical">
+          <Form.Item label="新密码" style={{ display: newPassword ? 'block' : 'none' }}>
+            <Input.Password
+              value={newPassword}
+              readOnly
+              style={{ backgroundColor: '#F5F7FA' }}
+            />
+          </Form.Item>
+          <Form.Item style={{ marginBottom: 0, textAlign: 'right', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button onClick={() => setResetModalVisible(false)}>关闭</Button>
+            <Button type="primary" className="btn-gradient" onClick={handleResetPassword}>
+              重置密码
+            </Button>
+          </Form.Item>
+        </Form>
+      </Modal>
+    </div>
+  )
+}
+
+export default Users
