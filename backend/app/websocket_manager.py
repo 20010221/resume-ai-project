@@ -74,9 +74,9 @@ class ConnectionManager:
                 self.disconnect(connection, client_id)
             else:
                 if client_id in self.client_subscriptions:
-                    for event_type in self.client_subscriptions[client_id]:
-                        if event_type in self.subscriptions and client_id in self.subscriptions[event_type]:
-                            self.subscriptions[event_type].remove(client_id)
+                    for sub_event_type in self.client_subscriptions[client_id]:
+                        if sub_event_type in self.subscriptions and client_id in self.subscriptions[sub_event_type]:
+                            self.subscriptions[sub_event_type].remove(client_id)
                     del self.client_subscriptions[client_id]
 
     async def subscribe(self, client_id: str, event_types: list):

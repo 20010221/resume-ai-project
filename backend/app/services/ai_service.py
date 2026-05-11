@@ -382,8 +382,32 @@ class AIService:
         logger.warning("API评分不可用且禁用本地评分回退，返回空结果")
         return None
 
+    def _get_scoring_criteria(self):
+        try:
+            from app.services.settings_service import SettingsService
+            ss = SettingsService()
+            return ss.get_scoring_criteria()
+        except Exception:
+            return None
+
+    def _build_scoring_prompt(self, criteria):
+        if not criteria or not criteria.get("dimensions"):
+            return "【评分标准】（总分100分）\n1. 技能匹配度（35分）：候选人技能与岗位要求的匹配程度，逐项对比\n2. 经验匹配度（25分）：工作年限和项目经验是否符合岗位要求\n3. 学历匹配度（15分）：学历层次和专业是否满足岗位要求\n4. 薪资匹配度（10分）：候选人期望薪资与岗位薪资范围的匹配程度\n5. 综合素质（15分）：沟通表达、学习能力、职业稳定性等"
+
+        lines = ["【评分标准】（总分100分）"]
+        for i, dim in enumerate(criteria["dimensions"], 1):
+            name = dim.get("name", f"维度{i}")
+            weight = dim.get("weight", 0)
+            desc = dim.get("description", "")
+            lines.append(f"{i}. {name}（{weight}分）：{desc}")
+        return "\n".join(lines)
+
     async def _llm_score(self, resume_text, job_context):
         system_prompt = "你是一个专业的招聘评估专家。你只返回JSON格式的数据，不要包含任何其他文字说明或markdown标记。"
+
+        criteria = self._get_scoring_criteria()
+        scoring_standard = self._build_scoring_prompt(criteria)
+
         user_prompt = f"""请根据岗位要求对候选人简历进行专业评估。
 
 【岗位要求】
@@ -392,12 +416,7 @@ class AIService:
 【候选人简历】
 {resume_text[:10000]}
 
-【评分标准】（总分100分）
-1. 技能匹配度（35分）：候选人技能与岗位要求的匹配程度，逐项对比
-2. 经验匹配度（25分）：工作年限和项目经验是否符合岗位要求
-3. 学历匹配度（15分）：学历层次和专业是否满足岗位要求
-4. 薪资匹配度（10分）：候选人期望薪资与岗位薪资范围的匹配程度
-5. 综合素质（15分）：沟通表达、学习能力、职业稳定性等
+{scoring_standard}
 
 【薪资匹配说明】
 - 如果简历中明确写出了期望薪资（如"期望薪资20K"、"薪资面议"、"期望15000元/月"等），需与岗位薪资范围进行对比评估，可得0-10分
@@ -482,6 +501,17 @@ class AIService:
         return "通用岗位"
 
     def _get_recommendation(self, score):
+        criteria = self._get_scoring_criteria()
+        if criteria and criteria.get("recommendation_thresholds"):
+            thresholds = criteria["recommendation_thresholds"]
+            if score >= thresholds.get("strongly_recommend", 85):
+                return "强烈推荐"
+            elif score >= thresholds.get("recommend", 70):
+                return "推荐"
+            elif score >= thresholds.get("pending", 50):
+                return "待定"
+            else:
+                return "不推荐"
         if score >= 85:
             return "强烈推荐"
         elif score >= 70:

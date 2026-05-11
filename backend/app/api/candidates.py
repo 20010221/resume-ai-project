@@ -1,6 +1,8 @@
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks, Depends, Request
+from fastapi.responses import StreamingResponse
 from app.models.candidate import Candidate
 from app.models.job import Job
+from app.models.job_interviewer import JobInterviewer
 from app.schemas.candidate import CandidateCreate, CandidateUpdate, CandidateResponse
 from app.services.resume_service import ResumeService
 from app.services.ai_service import AIService
@@ -16,6 +18,8 @@ import logging
 import uuid
 import shutil
 import time
+import io
+import hashlib
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -36,7 +40,7 @@ def get_resume_service():
     return _resume_service
 
 ALLOWED_EXTENSIONS = {'.pdf', '.docx', '.doc', '.txt'}
-MAX_FILE_SIZE = 10 * 1024 * 1024
+MAX_FILE_SIZE = 50 * 1024 * 1024
 
 def validate_file(file: UploadFile):
     file_extension = os.path.splitext(file.filename)[1].lower()
@@ -147,18 +151,106 @@ async def get_resume_text(candidate_id: int, current_user=Depends(require_access
         return {"text": f"读取简历失败: {str(e)}"}
 
 
-@router.get("/", response_model=list[CandidateResponse])
+@router.get("/{candidate_id}/resume-file")
+async def get_resume_file(candidate_id: int, current_user=Depends(require_access(["director", "hr"]))):
+    candidate = Candidate.get_by_id(candidate_id)
+    if not candidate:
+        raise HTTPException(status_code=404, detail="候选人不存在")
+    if not candidate.resume_path:
+        raise HTTPException(status_code=404, detail="简历文件不存在")
+
+    try:
+        file_content = await get_resume_service().download(candidate.resume_path)
+        file_name = os.path.basename(candidate.resume_path)
+
+        ext = os.path.splitext(file_name)[1].lower()
+        mime_types = {
+            '.pdf': 'application/pdf',
+            '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            '.txt': 'text/plain',
+            '.doc': 'application/msword'
+        }
+        mime_type = mime_types.get(ext, 'application/octet-stream')
+
+        return StreamingResponse(
+            io.BytesIO(file_content),
+            media_type=mime_type,
+            headers={"Content-Disposition": f"inline; filename=\"{file_name}\""}
+        )
+    except Exception as e:
+        logger.error(f"读取简历文件失败: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"读取简历文件失败: {str(e)}")
+
+
+@router.get("/")
 async def get_candidates(
     job_id: int = None,
     status: str = None,
+    name: str = None,
+    date_from: str = None,
+    date_to: str = None,
+    score_min: int = None,
+    score_max: int = None,
+    page: int = None,
+    page_size: int = None,
     current_user=Depends(require_access(["director", "hr"]))
 ):
-    all_candidates = Candidate.get_all()
-    if job_id:
-        all_candidates = [c for c in all_candidates if c.job_id == job_id]
-    if status:
-        all_candidates = [c for c in all_candidates if c.status == status]
-    return all_candidates
+    user_role = current_user.get("role", "")
+    hr_name = None
+    director_job_ids = None
+
+    if user_role == "hr":
+        hr_name = current_user.get("display_name")
+    elif user_role == "director":
+        from app.database import supabase as _supabase
+        director_name = current_user.get("display_name")
+        try:
+            ji_response = _supabase.table("job_interviewers").select("job_id").eq("interviewer_name", director_name).execute()
+            director_job_ids = list(set([row["job_id"] for row in ji_response.data if row.get("job_id") is not None]))
+        except Exception as e:
+            logger.error(f"获取总监分配岗位失败: {str(e)}")
+            director_job_ids = []
+
+    if director_job_ids is not None:
+        if not director_job_ids:
+            return {"items": [], "total": 0, "page": page, "page_size": page_size}
+        has_extra_filters = name or date_from or date_to or score_min is not None or score_max is not None
+        if has_extra_filters or job_id or status:
+            if job_id and job_id not in director_job_ids:
+                return {"items": [], "total": 0, "page": page, "page_size": page_size}
+            filtered_job_ids = [job_id] if job_id and job_id in director_job_ids else director_job_ids
+            result = Candidate.get_by_job_ids(filtered_job_ids, page=page, page_size=page_size)
+            if status:
+                result["items"] = [c for c in result["items"] if c.status == status]
+                result["total"] = len(result["items"])
+            if name:
+                result["items"] = [c for c in result["items"] if name.lower() in (c.name or "").lower()]
+                result["total"] = len(result["items"])
+            if date_from:
+                result["items"] = [c for c in result["items"] if c.created_at and c.created_at >= date_from]
+                result["total"] = len(result["items"])
+            if date_to:
+                result["items"] = [c for c in result["items"] if c.created_at and c.created_at <= date_to]
+                result["total"] = len(result["items"])
+            if score_min is not None:
+                result["items"] = [c for c in result["items"] if c.score is not None and c.score >= score_min]
+                result["total"] = len(result["items"])
+            if score_max is not None:
+                result["items"] = [c for c in result["items"] if c.score is not None and c.score <= score_max]
+                result["total"] = len(result["items"])
+            return result
+        return Candidate.get_by_job_ids(director_job_ids, page=page, page_size=page_size)
+
+    has_extra_filters = name or date_from or date_to or score_min is not None or score_max is not None
+    if has_extra_filters or job_id or status:
+        return Candidate.get_filtered(
+            job_id=job_id, status=status, name=name,
+            date_from=date_from, date_to=date_to,
+            score_min=score_min, score_max=score_max,
+            page=page, page_size=page_size,
+            hr_name=hr_name
+        )
+    return Candidate.get_all(page=page, page_size=page_size, hr_name=hr_name)
 
 
 @router.get("/{candidate_id}", response_model=CandidateResponse)
@@ -166,6 +258,24 @@ async def get_candidate(candidate_id: int, current_user=Depends(require_access([
     candidate = Candidate.get_by_id(candidate_id)
     if not candidate:
         raise HTTPException(status_code=404, detail="候选人不存在")
+
+    user_role = current_user.get("role", "")
+
+    if user_role == "hr":
+        if candidate.hr_name != current_user.get("display_name"):
+            raise HTTPException(status_code=403, detail="权限不足")
+    elif user_role == "director":
+        from app.database import supabase as _supabase
+        director_name = current_user.get("display_name")
+        try:
+            ji_response = _supabase.table("job_interviewers").select("job_id").eq("interviewer_name", director_name).execute()
+            director_job_ids = list(set([row["job_id"] for row in ji_response.data if row.get("job_id") is not None]))
+        except Exception as e:
+            logger.error(f"获取总监分配岗位失败: {str(e)}")
+            director_job_ids = []
+        if candidate.job_id not in director_job_ids:
+            raise HTTPException(status_code=403, detail="权限不足")
+
     return candidate
 
 
@@ -197,6 +307,24 @@ async def upload_resume_and_create(
     content = await file.read()
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(status_code=400, detail=f"文件大小超过限制（最大{MAX_FILE_SIZE // (1024*1024)}MB)")
+
+    file_hash = hashlib.md5(f"{file.filename}_{len(content)}".encode()).hexdigest()
+
+    if email and email != f"unknown_{uuid.uuid4().hex[:8]}@unknown.local":
+        existing_email = Candidate.get_by_email(email)
+        if existing_email:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "该邮箱已存在",
+                    "existing_candidate": {
+                        "id": existing_email.id,
+                        "name": existing_email.name,
+                        "email": existing_email.email,
+                        "status": existing_email.status
+                    }
+                }
+            )
 
     created_candidate = None
     storage_path = None
@@ -247,7 +375,8 @@ async def upload_resume_and_create(
             major=None,
             work_years=None,
             skills=None,
-            processing_status="pending"
+            processing_status="pending",
+            hr_name=current_user.get("display_name") if current_user else None
         )
 
         created_candidate = Candidate.create(candidate_data)

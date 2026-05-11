@@ -1,6 +1,6 @@
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from app.api import candidates, interviews, ai, settings, auth, jobs, job_interviewers, feishu_callback, hrs, feishu_test
+from app.api import candidates, interviews, ai, settings, auth, jobs, job_interviewers, feishu_callback, hrs, feishu_test, attachments, announcements, interviewers, debug, talent_pool
 from app.database import init_db
 from app.websocket_manager import manager
 from app.services.scheduler_service import start_scheduler
@@ -37,7 +37,10 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str = "anonymous")
         "interview_updated",
         "interview_deleted",
         "interview_approval_updated",
-        "scheduler_status"
+        "scheduler_status",
+        "announcement_created",
+        "announcement_updated",
+        "announcement_deleted"
     ])
 
     try:
@@ -79,9 +82,14 @@ app.include_router(ai.router, prefix="/api/ai", tags=["ai"])
 app.include_router(settings.router, prefix="/api/settings", tags=["settings"])
 app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])
 app.include_router(job_interviewers.router, prefix="/api", tags=["job-interviewers"])
+app.include_router(interviewers.router, prefix="/api", tags=["interviewers"])
 app.include_router(feishu_callback.router, prefix="/api/feishu", tags=["feishu-callback"])
 app.include_router(hrs.router, prefix="/api", tags=["hrs"])
 app.include_router(feishu_test.router, prefix="/api", tags=["feishu-test"])
+app.include_router(attachments.router, prefix="/api/candidates", tags=["attachments"])
+app.include_router(announcements.router, prefix="/api/announcements", tags=["announcements"])
+app.include_router(debug.router, prefix="/api", tags=["debug"])
+app.include_router(talent_pool.router, prefix="/api/talent-pool", tags=["talent-pool"])
 
 @app.on_event("startup")
 async def startup_event():

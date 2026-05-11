@@ -14,6 +14,13 @@ PyPDF2
 python-docx
 openpyxl
 pandas
+pdfplumber
+PyMuPDF
+pypdfium2
+
+# OCR (Optional)
+pdf2image
+pytesseract
 
 # Authentication
 python-jose[cryptography]

@@ -376,6 +376,10 @@ HR审批：{hr_approver} 已通过
 请及时登录系统进行审批"""
             await self.send_dingtalk(message)
 
+    async def notify_interview_reminder(self, candidate_name, job_title, interviewer, hr_name, reminder_date):
+        message = f"⏰ 面试提醒\n\n候选人：{candidate_name}\n应聘岗位：{job_title or '未知'}\n面试官：{interviewer or '未分配'}\nHR：{hr_name or '未知'}\n提醒时间：{reminder_date}\n\n请及时跟进面试安排！"
+        await self.notify(message)
+
     async def notify_approval_result(
         self,
         candidate_name: str,

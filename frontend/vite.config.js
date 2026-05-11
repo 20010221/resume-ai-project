@@ -18,5 +18,17 @@ export default defineConfig({
         changeOrigin: true
       }
     }
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom', 'react-router-dom'],
+          'vendor-antd': ['antd', '@ant-design/icons'],
+          'vendor-dayjs': ['dayjs'],
+        }
+      }
+    },
+    chunkSizeWarningLimit: 1000,
   }
 })

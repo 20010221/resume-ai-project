@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   Table,
   Tag,
@@ -17,6 +17,9 @@ import {
   Divider,
   Steps,
   Descriptions,
+  Radio,
+  Checkbox,
+  Alert,
 } from "antd";
 import {
   PlusOutlined,
@@ -30,9 +33,13 @@ import {
   ReloadOutlined,
   AuditOutlined,
   CloseCircleOutlined,
+  LinkOutlined,
+  CopyOutlined,
+  ClockCircleOutlined,
 } from "@ant-design/icons";
 import axiosInstance from "../../utils/axiosInstance";
 import { useWebSocket } from "../../hooks/useWebSocket";
+import { useData } from "../../contexts/DataContext";
 import dayjs from "dayjs";
 import utc from "dayjs/plugin/utc";
 
@@ -43,9 +50,9 @@ const { Option } = Select;
 const { TextArea } = Input;
 
 const Interviews = () => {
+  const { jobs, interviewerNames: allInterviewers, hrNames: allHRs, refreshInterviewerNames, refreshHrNames } = useData();
   const [interviews, setInterviews] = useState([]);
   const [candidates, setCandidates] = useState([]);
-  const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [scheduleModalVisible, setScheduleModalVisible] = useState(false);
   const [resultModalVisible, setResultModalVisible] = useState(false);
@@ -63,14 +70,24 @@ const Interviews = () => {
   const [onboardingForm] = Form.useForm();
   const [currentOnboardingInterview, setCurrentOnboardingInterview] = useState(null);
 
-  const [selectedJobId, setSelectedJobId] = useState(null);
-  const [selectedInterviewer, setSelectedInterviewer] = useState(null);
-  const [allInterviewers, setAllInterviewers] = useState([]);
   const [jobInterviewers, setJobInterviewers] = useState([]);
   const [currentJobId, setCurrentJobId] = useState(null);
-  const [customInterviewer, setCustomInterviewer] = useState("");
   const [customHR, setCustomHR] = useState("");
-  const [allHRs, setAllHRs] = useState([]);
+  const [customInterviewer, setCustomInterviewer] = useState("");
+  const [cancelModalVisible, setCancelModalVisible] = useState(false);
+  const [currentCancelInterview, setCurrentCancelInterview] = useState(null);
+  const [selectedDateRange, setSelectedDateRange] = useState(null);
+  const [selectedCandidateName, setSelectedCandidateName] = useState("");
+  const [selectedJobId, setSelectedJobId] = useState(null);
+  const [selectedInterviewers, setSelectedInterviewers] = useState([]);
+  const [editingStatusInterviewId, setEditingStatusInterviewId] = useState(null);
+  const [showReminder, setShowReminder] = useState(true);
+  const [selectedInterviewStatuses, setSelectedInterviewStatuses] = useState([]);
+  const [selectedInterviewType, setSelectedInterviewType] = useState(null);
+  const [showStatusNoteModal, setShowStatusNoteModal] = useState(false);
+  const [pendingStatusInterview, setPendingStatusInterview] = useState(null);
+  const [statusNoteForm] = Form.useForm();
+  const [interviewTypeDisabled, setInterviewTypeDisabled] = useState(false);
 
   const sortInterviewsByTime = (interviews) => {
     const now = dayjs();
@@ -96,8 +113,13 @@ const Interviews = () => {
   const fetchInterviews = useCallback(async () => {
     try {
       setLoading(true);
-      const response = await axiosInstance.get("/interviews/");
-      setInterviews(response.data);
+      const response = await axiosInstance.get("/interviews/", { params: { page_size: 50 } });
+      const data = response.data;
+      if (data && Array.isArray(data.items)) {
+        setInterviews(data.items);
+      } else {
+        setInterviews(Array.isArray(data) ? data : []);
+      }
     } catch (error) {
       console.error("获取面试列表失败:", error);
       message.error("获取面试列表失败");
@@ -108,37 +130,15 @@ const Interviews = () => {
 
   const fetchCandidates = useCallback(async () => {
     try {
-      const response = await axiosInstance.get("/candidates/");
-      setCandidates(response.data);
+      const response = await axiosInstance.get("/candidates/", { params: { page_size: 50 } });
+      const data = response.data;
+      if (data && Array.isArray(data.items)) {
+        setCandidates(data.items);
+      } else {
+        setCandidates(Array.isArray(data) ? data : []);
+      }
     } catch (error) {
       console.error("获取候选人列表失败:", error);
-    }
-  }, []);
-
-  const fetchJobs = useCallback(async () => {
-    try {
-      const response = await axiosInstance.get("/jobs/");
-      setJobs(response.data || []);
-    } catch (error) {
-      console.error("获取岗位列表失败:", error);
-    }
-  }, []);
-
-  const fetchAllInterviewers = useCallback(async () => {
-    try {
-      const response = await axiosInstance.get("/job-interviewers/names");
-      setAllInterviewers(response.data || []);
-    } catch (error) {
-      console.error("获取面试官列表失败:", error);
-    }
-  }, []);
-
-  const fetchAllHRs = useCallback(async () => {
-    try {
-      const response = await axiosInstance.get("/hrs/names");
-      setAllHRs((response.data || []).map(name => ({ display_name: name })));
-    } catch (error) {
-      console.error("获取HR列表失败:", error);
     }
   }, []);
 
@@ -164,25 +164,31 @@ const Interviews = () => {
   });
 
   useEffect(() => {
-    fetchInterviews();
-    fetchCandidates();
-    fetchJobs();
-    fetchAllInterviewers();
-    fetchAllHRs();
-  }, [fetchInterviews, fetchCandidates, fetchJobs, fetchAllInterviewers, fetchAllHRs]);
+    Promise.all([fetchInterviews(), fetchCandidates()])
+  }, [fetchInterviews, fetchCandidates]);
 
-  const pendingInterviews = sortInterviewsByTime(interviews.filter((i) => !i.result));
-  const completedInterviews = sortInterviewsByTime(
+  const pendingInterviews = useMemo(() => sortInterviewsByTime(interviews.filter((i) => !i.result)), [interviews]);
+  const completedInterviews = useMemo(() => sortInterviewsByTime(
     interviews.filter((i) => !!i.result && (!i.approval_status || i.approval_status === "approved" || i.approval_status === "rejected"))
-  );
-  const approvalInterviews = sortInterviewsByTime(
+  ), [interviews]);
+  const approvalInterviews = useMemo(() => sortInterviewsByTime(
     interviews.filter((i) => i.approval_status && i.approval_status !== "approved" && i.approval_status !== "rejected")
-  );
+  ), [interviews]);
+
+  const pendingScheduleCount = pendingInterviews.filter(
+    (i) => i.interview_status === "待安排" || !i.interview_status
+  ).length;
+  const alternativeScheduleCount = pendingInterviews.filter(
+    (i) => i.interview_status === "可安排备选"
+  ).length;
 
   const interviewCandidateIds = new Set(interviews.filter((i) => !i.result).map((i) => i.candidate_id));
   const passedCandidates = candidates.filter(
     (c) => (c.status === "通过初筛" || c.status === "面试中") && !interviewCandidateIds.has(c.id)
   );
+
+  const currentUserRole = currentUser?.role;
+  const canViewCompensation = currentUserRole === "boss" || currentUserRole === "admin" || currentUserRole === "director";
 
   const getJobTitle = (jobId) => {
     if (!jobId) return "未分配";
@@ -196,6 +202,20 @@ const Interviews = () => {
     return { name: candidate.name, jobTitle: getJobTitle(candidate.job_id), phone: candidate.phone, jobId: candidate.job_id };
   };
 
+  const checkInterviewRounds = (jobId) => {
+    if (!jobId) {
+      setInterviewTypeDisabled(false);
+      return;
+    }
+    const job = jobs.find((j) => j.id === jobId);
+    if (job && job.interview_rounds === "only_initial") {
+      setInterviewTypeDisabled(true);
+      scheduleForm.setFieldsValue({ interview_type: "初试" });
+    } else {
+      setInterviewTypeDisabled(false);
+    }
+  };
+
   const isPendingSchedule = (record) => {
     return !record.interviewer && !record.interview_date;
   };
@@ -205,57 +225,90 @@ const Interviews = () => {
     return candidate ? candidate.name : `ID: ${candidateId}`;
   };
 
-  const handleJobFilterChange = (jobId) => {
-    setSelectedJobId(jobId);
-    if (jobId) {
-      fetchJobInterviewers(jobId);
-    } else {
-      setJobInterviewers([]);
-    }
-  };
-
   const handleResetFilters = () => {
+    setSelectedDateRange(null);
+    setSelectedCandidateName("");
     setSelectedJobId(null);
-    setSelectedInterviewer(null);
-    setJobInterviewers([]);
+    setSelectedInterviewers([]);
+    setSelectedInterviewStatuses([]);
+    setSelectedInterviewType(null);
   };
 
   const filterInterviews = (list) => {
     return list.filter((i) => {
+      if (selectedDateRange && selectedDateRange[0] && selectedDateRange[1]) {
+        if (i.interview_date) {
+          const interviewDate = dayjs(i.interview_date);
+          const startDate = selectedDateRange[0].startOf('day');
+          const endDate = selectedDateRange[1].endOf('day');
+          if (interviewDate.isBefore(startDate) || interviewDate.isAfter(endDate)) {
+            return false;
+          }
+        } else {
+          return false;
+        }
+      }
+      if (selectedCandidateName && selectedCandidateName.trim()) {
+        const candidate = candidates.find((c) => c.id === i.candidate_id);
+        if (!candidate || !candidate.name.toLowerCase().includes(selectedCandidateName.trim().toLowerCase())) {
+          return false;
+        }
+      }
       if (selectedJobId) {
         const candidate = candidates.find((c) => c.id === i.candidate_id);
-        if (!candidate || candidate.job_id !== selectedJobId) return false;
+        if (!candidate || candidate.job_id !== selectedJobId) {
+          return false;
+        }
       }
-      if (selectedInterviewer && i.interviewer !== selectedInterviewer) {
-        return false;
+      if (selectedInterviewers.length > 0) {
+        const interviewerNames = i.interviewer ? i.interviewer.split("、") : [];
+        const hasMatch = selectedInterviewers.some(sel => interviewerNames.includes(sel));
+        if (!hasMatch) {
+          return false;
+        }
+      }
+      if (selectedInterviewStatuses.length > 0) {
+        const status = i.interview_status || "待安排";
+        if (!selectedInterviewStatuses.includes(status)) {
+          return false;
+        }
+      }
+      if (selectedInterviewType) {
+        const type = i.interview_type || "初试";
+        if (type !== selectedInterviewType) {
+          return false;
+        }
       }
       return true;
     });
   };
 
-  const filteredPendingInterviews = filterInterviews(pendingInterviews);
-  const filteredCompletedInterviews = filterInterviews(completedInterviews);
-  const filteredApprovalInterviews = filterInterviews(approvalInterviews);
+  const filteredPendingInterviews = useMemo(() => filterInterviews(pendingInterviews), [pendingInterviews, selectedDateRange, selectedCandidateName, selectedJobId, selectedInterviewers, selectedInterviewStatuses, selectedInterviewType]);
+  const filteredCompletedInterviews = useMemo(() => filterInterviews(completedInterviews), [completedInterviews, selectedDateRange, selectedCandidateName, selectedJobId, selectedInterviewers, selectedInterviewStatuses, selectedInterviewType]);
+  const filteredApprovalInterviews = useMemo(() => filterInterviews(approvalInterviews), [approvalInterviews, selectedDateRange, selectedCandidateName, selectedJobId, selectedInterviewers, selectedInterviewStatuses, selectedInterviewType]);
 
   const handleScheduleFromPending = async (record) => {
     setEditingInterview(null);
     scheduleForm.resetFields();
-    scheduleForm.setFieldsValue({ candidate_id: record.candidate_id });
+    scheduleForm.setFieldsValue({ candidate_id: record.candidate_id, interview_type: "初试", interview_format: "线下", interview_status: "待安排", reminder_enabled: false });
     const candidate = candidates.find((c) => c.id === record.candidate_id);
     setPendingCandidateName(candidate ? candidate.name : `ID: ${record.candidate_id}`);
 
     if (candidate?.job_id) {
       setCurrentJobId(candidate.job_id);
-      const response = await axiosInstance.get(`/job-interviewers/?job_id=${candidate.job_id}`);
-      const interviewers = response.data || [];
-      setJobInterviewers(interviewers);
-      const defaultInterviewer = interviewers.find(i => i.is_default);
-      if (defaultInterviewer) {
-        scheduleForm.setFieldsValue({ interviewer: defaultInterviewer.interviewer_name });
+      checkInterviewRounds(candidate.job_id);
+      const response = await axiosInstance.get(`/job-interviewers/?job_id=${candidate.job_id}&include_general=true`);
+      const allJobInterviewers = response.data || [];
+      setJobInterviewers(allJobInterviewers);
+      const initial = allJobInterviewers.filter(i => i.interviewer_type === "初试面试官" && i.job_id === candidate.job_id);
+      if (initial.length > 0) {
+        scheduleForm.setFieldsValue({ interviewers: initial.map(i => i.interviewer_name) });
       }
     } else {
       setCurrentJobId(null);
-      setJobInterviewers([]);
+      setInterviewTypeDisabled(false);
+      const response = await axiosInstance.get("/job-interviewers/");
+      setJobInterviewers(response.data || []);
     }
     setScheduleModalVisible(true);
   };
@@ -266,19 +319,30 @@ const Interviews = () => {
     scheduleForm.setFieldsValue({
       candidate_id: record.candidate_id,
       hr_name: record.hr_name,
-      interviewer: record.interviewer,
+      interviewers: record.interviewers || [],
       interview_date: record.interview_date ? dayjs(record.interview_date, "YYYY-MM-DD HH:mm") : undefined,
-      interview_type: record.interview_type,
+      interview_type: record.interview_type || "初试",
+      interview_format: record.interview_format || "线下",
+      meeting_link: record.meeting_link,
+      interview_status: record.interview_status || "待安排",
+      reminder_enabled: record.reminder_enabled || false,
+      reminder_date: record.reminder_date ? dayjs(record.reminder_date, "YYYY-MM-DD HH:mm") : undefined,
+      available_time_note: record.available_time_note,
+      status_note: record.status_note,
     });
 
     const candidate = candidates.find((c) => c.id === record.candidate_id);
     if (candidate?.job_id) {
       setCurrentJobId(candidate.job_id);
-      const response = await axiosInstance.get(`/job-interviewers/?job_id=${candidate.job_id}`);
-      setJobInterviewers(response.data || []);
+      checkInterviewRounds(candidate.job_id);
+      const response = await axiosInstance.get(`/job-interviewers/?job_id=${candidate.job_id}&include_general=true`);
+      const allJobInterviewers = response.data || [];
+      setJobInterviewers(allJobInterviewers);
     } else {
       setCurrentJobId(null);
-      setJobInterviewers([]);
+      setInterviewTypeDisabled(false);
+      const response = await axiosInstance.get("/job-interviewers/");
+      setJobInterviewers(response.data || []);
     }
     setScheduleModalVisible(true);
   };
@@ -288,6 +352,16 @@ const Interviews = () => {
       const submitData = { ...values };
       if (values.interview_date) {
         submitData.interview_date = values.interview_date.format("YYYY-MM-DD HH:mm");
+      }
+      if (values.reminder_date) {
+        submitData.reminder_date = values.reminder_date.format("YYYY-MM-DD HH:mm");
+      }
+      const interviewers = values.interviewers || [];
+      submitData.interviewer = interviewers.join("、");
+      submitData.interview_type = values.interview_type || "初试";
+      submitData.interview_format = values.interview_format || "线下";
+      if (!submitData.meeting_link) {
+        delete submitData.meeting_link;
       }
       if (editingInterview) {
         await axiosInstance.put(`/interviews/${editingInterview.id}`, submitData);
@@ -300,7 +374,7 @@ const Interviews = () => {
       scheduleForm.resetFields();
       setEditingInterview(null);
       setPendingCandidateName("");
-      setCustomInterviewer("");
+      setInterviewTypeDisabled(false);
       fetchInterviews();
       fetchCandidates();
     } catch (error) {
@@ -379,9 +453,93 @@ const Interviews = () => {
   };
 
   const handleAddCustomInterviewer = () => {
-    if (customInterviewer.trim()) {
-      scheduleForm.setFieldsValue({ interviewer: customInterviewer.trim() });
+    const customValue = customInterviewer;
+    if (customValue && customValue.trim()) {
+      const currentValues = scheduleForm.getFieldValue("interviewers") || [];
+      const newValues = [...currentValues, customValue.trim()];
+      scheduleForm.setFieldsValue({ interviewers: newValues });
       setCustomInterviewer("");
+    }
+  };
+
+  const handleConfirmInterview = async (record) => {
+    try {
+      await axiosInstance.put(`/interviews/${record.id}`, { confirmation_status: "已确认" });
+      message.success("面试已确认");
+      fetchInterviews();
+    } catch (error) {
+      console.error("确认面试失败:", error);
+      message.error(error.response?.data?.detail || "确认面试失败");
+    }
+  };
+
+  const openCancelModal = (record) => {
+    setCurrentCancelInterview(record);
+    setCancelModalVisible(true);
+  };
+
+  const handleCancelSubmit = async () => {
+    try {
+      await axiosInstance.put(`/interviews/${currentCancelInterview.id}/withdraw`);
+      message.success("面试已撤回，恢复为待确认状态");
+      setCancelModalVisible(false);
+      setCurrentCancelInterview(null);
+      fetchInterviews();
+    } catch (error) {
+      console.error("撤回面试失败:", error);
+      message.error(error.response?.data?.detail || "撤回面试失败");
+    }
+  };
+
+  const handleWithdraw = async (interviewId) => {
+    try {
+      await axiosInstance.put(`/interviews/${interviewId}/withdraw`);
+      message.success("审批已撤回");
+      fetchInterviews();
+    } catch (error) {
+      console.error("撤回审批失败:", error);
+      message.error(error.response?.data?.detail || "撤回审批失败");
+    }
+  };
+
+  const handleInterviewStatusChange = async (interviewId, newStatus) => {
+    if (newStatus === "其他") {
+      setPendingStatusInterview({ id: interviewId, status: newStatus });
+      setShowStatusNoteModal(true);
+      statusNoteForm.resetFields();
+    } else {
+      try {
+        console.log("更新面试状态 - 请求参数:", { interviewId, newStatus });
+        const response = await axiosInstance.put(`/interviews/${interviewId}`, {
+          interview_status: newStatus,
+        });
+        console.log("更新面试状态 - 响应:", response.data);
+        message.success("面试状态更新成功");
+        setEditingStatusInterviewId(null);
+        fetchInterviews();
+      } catch (error) {
+        console.error("更新面试状态失败:", error);
+        console.error("错误详情:", error.response?.data);
+        message.error(error.response?.data?.detail || "更新面试状态失败");
+      }
+    }
+  };
+
+  const handleStatusNoteSubmit = async (values) => {
+    try {
+      const response = await axiosInstance.put(`/interviews/${pendingStatusInterview.id}`, {
+        interview_status: pendingStatusInterview.status,
+        status_note: values.status_note,
+      });
+      message.success("面试状态更新成功");
+      setShowStatusNoteModal(false);
+      setPendingStatusInterview(null);
+      statusNoteForm.resetFields();
+      setEditingStatusInterviewId(null);
+      fetchInterviews();
+    } catch (error) {
+      console.error("更新面试状态失败:", error);
+      message.error(error.response?.data?.detail || "更新面试状态失败");
     }
   };
 
@@ -417,6 +575,13 @@ const Interviews = () => {
       fetchCandidates();
     } catch (error) {
       console.error("审批操作失败:", error);
+      if (error.response?.status === 409) {
+        message.warning("该审批已被其他用户处理，请刷新页面");
+        fetchInterviews();
+        fetchCandidates();
+        setApprovalModalVisible(false);
+        return;
+      }
       message.error(error.response?.data?.detail || "审批操作失败");
     }
   };
@@ -467,6 +632,8 @@ const Interviews = () => {
     return false;
   };
 
+  const filterColumns = (columns) => columns.filter(col => !col.hidden);
+
   const pendingColumns = [
     {
       title: "候选人",
@@ -500,21 +667,66 @@ const Interviews = () => {
       dataIndex: "candidate_id",
       key: "job_title",
       width: 140,
+      ellipsis: true,
       render: (id) => {
         const info = getCandidateInfo(id);
-        return <Tag style={{ borderRadius: '20px', border: 'none', background: 'rgba(59,130,246,0.1)', color: '#3B82F6' }}>{info.jobTitle}</Tag>;
+        return (
+          <Tooltip title={info.jobTitle} placement="topLeft">
+            <Tag style={{ borderRadius: '20px', border: 'none', background: 'rgba(59,130,246,0.1)', color: '#3B82F6', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {info.jobTitle}
+            </Tag>
+          </Tooltip>
+        );
       },
     },
     {
       title: "状态",
       key: "status",
-      width: 100,
+      width: 110,
       render: (_, record) => {
-        if (isPendingSchedule(record)) {
-          return <Tag style={{ borderRadius: '20px', border: 'none', background: 'rgba(245,158,11,0.1)', color: '#F59E0B' }}>待安排</Tag>;
+        const status = record.interview_status || "待安排";
+        const colorMap = {
+          "待安排": { bg: 'rgba(245,158,11,0.1)', color: '#F59E0B' },
+          "可安排备选": { bg: 'rgba(59,130,246,0.1)', color: '#3B82F6' },
+          "待定": { bg: 'rgba(250,173,20,0.1)', color: '#D48806' },
+          "其他": { bg: 'rgba(140,140,140,0.1)', color: '#8C8C8C' },
+        };
+        const style = colorMap[status] || colorMap["其他"];
+
+        if (editingStatusInterviewId === record.id) {
+          return (
+            <Select
+              defaultValue={status}
+              style={{ width: '100%' }}
+              autoFocus
+              onBlur={() => setEditingStatusInterviewId(null)}
+              onChange={(value) => handleInterviewStatusChange(record.id, value)}
+            >
+              <Option value="待安排">待安排</Option>
+              <Option value="可安排备选">可安排备选</Option>
+              <Option value="待定">待定</Option>
+              <Option value="其他">其他</Option>
+            </Select>
+          );
         }
-        return <Tag style={{ borderRadius: '20px', border: 'none', background: 'rgba(59,130,246,0.1)', color: '#3B82F6' }}>已安排</Tag>;
+
+        return (
+          <Tag
+            style={{ borderRadius: '20px', border: 'none', background: style.bg, color: style.color, cursor: 'pointer' }}
+            onClick={() => setEditingStatusInterviewId(record.id)}
+          >
+            {status}
+          </Tag>
+        );
       },
+    },
+    {
+      title: "备注",
+      dataIndex: "status_note",
+      key: "status_note",
+      width: 150,
+      ellipsis: true,
+      render: (val) => val || "-",
     },
     {
       title: "HR",
@@ -525,10 +737,57 @@ const Interviews = () => {
     },
     {
       title: "面试官",
-      dataIndex: "interviewer",
-      key: "interviewer",
+      key: "interviewer_display",
+      width: 200,
+      render: (_, record) => {
+        const interviewers = record.interviewers || [];
+        if (interviewers.length === 0) {
+          return record.interviewer || "-";
+        }
+        return <span style={{ fontSize: '12px' }}>{interviewers.join("、")}</span>;
+      },
+    },
+    {
+      title: "面试类型",
+      dataIndex: "interview_type",
+      key: "interview_type",
+      width: 90,
+      render: (val) => {
+        const type = val || "初试";
+        return <Tag style={{ borderRadius: '20px' }}>{type}</Tag>;
+      },
+    },
+    {
+      title: "面试形式",
+      dataIndex: "interview_format",
+      key: "interview_format",
+      width: 90,
+      render: (val) => {
+        const format = val || "线下";
+        return <Tag style={{ borderRadius: '20px' }}>{format}</Tag>;
+      },
+    },
+    {
+      title: "会议链接",
+      dataIndex: "meeting_link",
+      key: "meeting_link",
       width: 100,
-      render: (val) => val || "-",
+      render: (val) => {
+        if (!val) return "-";
+        return (
+          <Tooltip title="点击复制链接">
+            <Button
+              type="link"
+              size="small"
+              icon={<LinkOutlined />}
+              onClick={() => {
+                navigator.clipboard.writeText(val);
+                message.success("链接已复制");
+              }}
+            />
+          </Tooltip>
+        );
+      },
     },
     {
       title: "面试时间",
@@ -538,34 +797,46 @@ const Interviews = () => {
       render: (val) => val || "-",
     },
     {
-      title: "面试形式",
-      dataIndex: "interview_type",
-      key: "interview_type",
-      width: 100,
-      render: (val) => val ? <Tag style={{ borderRadius: '20px' }}>{val}</Tag> : "-",
-    },
-    {
       title: "操作",
       key: "action",
-      width: 120,
-      render: (_, record) => (
-        <Space size="small">
-          {isPendingSchedule(record) ? (
-            <Tooltip title="安排面试">
-              <Button type="primary" size="small" icon={<ScheduleOutlined />} className="btn-gradient" onClick={() => handleScheduleFromPending(record)} style={{ fontSize: '12px', padding: '2px 8px' }}>安排面试</Button>
-            </Tooltip>
-          ) : (
+      width: 180,
+      render: (_, record) => {
+        if (isPendingSchedule(record)) {
+          return (
+            <Space size="small">
+              <Tooltip title="安排面试">
+                <Button type="primary" size="small" icon={<ScheduleOutlined />} className="btn-gradient" onClick={() => handleScheduleFromPending(record)} style={{ fontSize: '12px', padding: '2px 8px' }}>安排面试</Button>
+              </Tooltip>
+              <Popconfirm title="确定删除该面试记录？" onConfirm={() => handleDelete(record.id)} okText="确定" cancelText="取消">
+                <Tooltip title="删除">
+                  <Button type="text" danger icon={<DeleteOutlined />} size="small" />
+                </Tooltip>
+              </Popconfirm>
+            </Space>
+          );
+        }
+        const confirmationStatus = record.confirmation_status || "已确认";
+        return (
+          <Space size="small">
             <Tooltip title="编辑">
               <Button type="text" icon={<EditOutlined />} size="small" onClick={() => handleEditInterview(record)} />
             </Tooltip>
-          )}
-          <Popconfirm title="确定删除该面试记录？" onConfirm={() => handleDelete(record.id)} okText="确定" cancelText="取消">
-            <Tooltip title="删除">
-              <Button type="text" danger icon={<DeleteOutlined />} size="small" />
+            {confirmationStatus === "待确认" && (
+              <Tooltip title="确认面试">
+                <Button type="text" icon={<CheckCircleOutlined />} size="small" onClick={() => handleConfirmInterview(record)} />
+              </Tooltip>
+            )}
+            <Tooltip title="撤回面试">
+              <Button type="text" danger icon={<CloseCircleOutlined />} size="small" onClick={() => openCancelModal(record)} disabled={currentUser?.role !== 'hr' && currentUser?.role !== 'admin' && currentUser?.role !== 'boss'} />
             </Tooltip>
-          </Popconfirm>
-        </Space>
-      ),
+            <Popconfirm title="确定删除该面试记录？" onConfirm={() => handleDelete(record.id)} okText="确定" cancelText="取消">
+              <Tooltip title="删除">
+                <Button type="text" danger icon={<DeleteOutlined />} size="small" />
+              </Tooltip>
+            </Popconfirm>
+          </Space>
+        );
+      },
     },
   ];
 
@@ -608,9 +879,15 @@ const Interviews = () => {
     },
     {
       title: "面试官",
-      dataIndex: "interviewer",
-      key: "interviewer",
-      width: 100,
+      key: "completed_interviewer",
+      width: 150,
+      render: (_, record) => {
+        const interviewers = record.interviewers || [];
+        if (interviewers.length === 0) {
+          return record.interviewer || "-";
+        }
+        return <span style={{ fontSize: '12px' }}>{interviewers.join("、")}</span>;
+      },
     },
     {
       title: "面试时间",
@@ -633,6 +910,14 @@ const Interviews = () => {
       width: 110,
       render: (result) =>
         result ? <Tag color={getResultColor(result)}>{result}</Tag> : "-",
+    },
+    {
+      title: "薪资范围",
+      dataIndex: "salary_range",
+      key: "salary_range",
+      width: 120,
+      render: (val) => val || "面议",
+      hidden: !canViewCompensation,
     },
     {
       title: "审批状态",
@@ -740,10 +1025,15 @@ const Interviews = () => {
     },
     {
       title: "面试官",
-      dataIndex: "interviewer",
-      key: "interviewer",
-      width: 100,
-      render: (val) => val || "-",
+      key: "approval_interviewer",
+      width: 150,
+      render: (_, record) => {
+        const interviewers = record.interviewers || [];
+        if (interviewers.length === 0) {
+          return record.interviewer || "-";
+        }
+        return <span style={{ fontSize: '12px' }}>{interviewers.join("、")}</span>;
+      },
     },
     {
       title: "面试结果",
@@ -752,6 +1042,14 @@ const Interviews = () => {
       width: 100,
       render: (result) =>
         result ? <Tag color={getResultColor(result)}>{result}</Tag> : "-",
+    },
+    {
+      title: "薪资范围",
+      dataIndex: "salary_range",
+      key: "salary_range",
+      width: 100,
+      render: (val) => val || "面议",
+      hidden: !canViewCompensation,
     },
     {
       title: "审批进度",
@@ -806,7 +1104,7 @@ const Interviews = () => {
     {
       title: "操作",
       key: "action",
-      width: 120,
+      width: 160,
       render: (_, record) => (
         <Space size="small">
           {canApprove(record) && (
@@ -815,6 +1113,20 @@ const Interviews = () => {
                 审批
               </Button>
             </Tooltip>
+          )}
+          {(currentUser?.role === "hr" || currentUser?.role === "admin" || currentUser?.role === "boss") && (
+            <Popconfirm
+              title="确定要撤回该审批吗？"
+              onConfirm={() => handleWithdraw(record.id)}
+              okText="确定"
+              cancelText="取消"
+            >
+              <Tooltip title="撤回">
+                <Button size="small" icon={<CloseCircleOutlined />} style={{ fontSize: '12px', padding: '2px 8px' }}>
+                  撤回
+                </Button>
+              </Tooltip>
+            </Popconfirm>
           )}
         </Space>
       ),
@@ -828,29 +1140,121 @@ const Interviews = () => {
         <p className="page-subtitle">安排和管理候选人面试</p>
       </div>
 
+      {showReminder && (pendingScheduleCount > 0 || alternativeScheduleCount > 0) && (
+        <Alert
+          message="面试安排提醒"
+          description={
+            <div>
+              <div style={{ marginBottom: 8 }}>
+                您有 <strong style={{ color: '#F59E0B' }}>{pendingScheduleCount}</strong> 位待安排面试
+                {alternativeScheduleCount > 0 && (
+                  <span>和 <strong style={{ color: '#3B82F6' }}>{alternativeScheduleCount}</strong> 位可安排备选</span>
+                )}
+                的候选人，请及时安排面试
+              </div>
+              <Space>
+                <Button
+                  size="small"
+                  type="primary"
+                  onClick={() => {
+                    setActiveTab("pending");
+                    setSelectedInterviewStatuses(["待安排"]);
+                  }}
+                >
+                  查看待安排 ({pendingScheduleCount})
+                </Button>
+                {alternativeScheduleCount > 0 && (
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      setActiveTab("pending");
+                      setSelectedInterviewStatuses(["可安排备选"]);
+                    }}
+                  >
+                    查看可安排备选 ({alternativeScheduleCount})
+                  </Button>
+                )}
+                <Button
+                  size="small"
+                  onClick={() => {
+                    setActiveTab("pending");
+                    setSelectedInterviewStatuses(["待安排", "可安排备选"]);
+                  }}
+                >
+                  查看全部 ({pendingScheduleCount + alternativeScheduleCount})
+                </Button>
+              </Space>
+            </div>
+          }
+          type="warning"
+          closable
+          onClose={() => setShowReminder(false)}
+          style={{ marginBottom: 20 }}
+        />
+      )}
+
       <div className="card" style={{ padding: '16px', marginBottom: 20 }}>
         <Space size="middle" wrap>
+          <DatePicker.RangePicker
+            placeholder={["开始日期", "结束日期"]}
+            style={{ width: 280 }}
+            value={selectedDateRange}
+            onChange={setSelectedDateRange}
+            format="YYYY-MM-DD"
+          />
+          <Input
+            placeholder="按候选人姓名筛选"
+            style={{ width: 200 }}
+            prefix={<SearchOutlined />}
+            value={selectedCandidateName}
+            onChange={(e) => setSelectedCandidateName(e.target.value)}
+            allowClear
+          />
           <Select
             placeholder="按岗位筛选"
             style={{ width: 200 }}
             allowClear
             value={selectedJobId}
-            onChange={handleJobFilterChange}
+            onChange={setSelectedJobId}
           >
             {jobs.map(job => (
               <Option key={job.id} value={job.id}>{job.title}</Option>
             ))}
           </Select>
           <Select
+            mode="multiple"
             placeholder="按面试官筛选"
-            style={{ width: 200 }}
+            style={{ width: 250 }}
             allowClear
-            value={selectedInterviewer}
-            onChange={setSelectedInterviewer}
+            value={selectedInterviewers}
+            onChange={setSelectedInterviewers}
           >
             {allInterviewers.map(name => (
               <Option key={name} value={name}>{name}</Option>
             ))}
+          </Select>
+          <Select
+            mode="multiple"
+            placeholder="按状态筛选"
+            style={{ width: 200 }}
+            allowClear
+            value={selectedInterviewStatuses}
+            onChange={setSelectedInterviewStatuses}
+          >
+            <Option value="待安排">待安排</Option>
+            <Option value="可安排备选">可安排备选</Option>
+            <Option value="待定">待定</Option>
+            <Option value="其他">其他</Option>
+          </Select>
+          <Select
+            placeholder="按面试类型筛选"
+            style={{ width: 150 }}
+            allowClear
+            value={selectedInterviewType}
+            onChange={setSelectedInterviewType}
+          >
+            <Option value="初试">初试</Option>
+            <Option value="复试">复试</Option>
           </Select>
           <Button icon={<ReloadOutlined />} onClick={handleResetFilters}>重置筛选</Button>
         </Space>
@@ -877,7 +1281,7 @@ const Interviews = () => {
                   loading={loading}
                   pagination={{ pageSize: 10, showTotal: (total) => `共 ${total} 条` }}
                   locale={{ emptyText: "暂无待面试记录" }}
-                  scroll={{ x: 1000 }}
+                  scroll={{ x: 660 }}
                 />
               </div>
             ),
@@ -894,7 +1298,7 @@ const Interviews = () => {
               <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
                 <Table
                   dataSource={filteredApprovalInterviews}
-                  columns={approvalColumns}
+                  columns={filterColumns(approvalColumns)}
                   rowKey="id"
                   loading={loading}
                   pagination={{ pageSize: 10, showTotal: (total) => `共 ${total} 条` }}
@@ -916,7 +1320,7 @@ const Interviews = () => {
               <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
                 <Table
                   dataSource={filteredCompletedInterviews}
-                  columns={completedColumns}
+                  columns={filterColumns(completedColumns)}
                   rowKey="id"
                   loading={loading}
                   pagination={{ pageSize: 10, showTotal: (total) => `共 ${total} 条` }}
@@ -932,7 +1336,7 @@ const Interviews = () => {
       <Modal
         title={editingInterview ? "编辑面试" : `安排面试 - ${pendingCandidateName}`}
         open={scheduleModalVisible}
-        onCancel={() => { setScheduleModalVisible(false); setEditingInterview(null); setPendingCandidateName(""); setCustomInterviewer(""); }}
+        onCancel={() => { setScheduleModalVisible(false); setEditingInterview(null); setPendingCandidateName(""); setCustomInterviewer(""); setInterviewTypeDisabled(false); }}
         footer={null}
         width={600}
       >
@@ -952,6 +1356,16 @@ const Interviews = () => {
                 placeholder="请选择候选人"
                 showSearch
                 optionFilterProp="children"
+                onChange={(candidateId) => {
+                  const candidate = candidates.find((c) => c.id === candidateId);
+                  if (candidate?.job_id) {
+                    setCurrentJobId(candidate.job_id);
+                    checkInterviewRounds(candidate.job_id);
+                  } else {
+                    setCurrentJobId(null);
+                    setInterviewTypeDisabled(false);
+                  }
+                }}
               >
                 {candidates.map((candidate) => (
                   <Option key={candidate.id} value={candidate.id}>
@@ -970,7 +1384,7 @@ const Interviews = () => {
               filterOption={(input, option) =>
                 option.children?.toString().toLowerCase().indexOf(input.toLowerCase()) >= 0
               }
-              dropdownRender={(menu) => (
+              popupRender={(menu) => (
                 <>
                   {menu}
                   <Divider style={{ margin: '8px 0' }} />
@@ -992,14 +1406,33 @@ const Interviews = () => {
               )}
             >
               {allHRs.map(hr => (
-                <Option key={hr.id || hr.display_name} value={hr.display_name}>
-                  {hr.display_name}
+                <Option key={hr} value={hr}>
+                  {hr}
                 </Option>
               ))}
             </Select>
           </Form.Item>
-          <Form.Item name="interviewer" label="面试官" rules={[{ required: true, message: "请选择或输入面试官" }]}>
+          <Form.Item name="interview_type" label="面试类型" rules={[{ required: true, message: "请选择面试类型" }]}>
+            <Radio.Group onChange={(e) => {
+              const type = e.target.value;
+              const filtered = jobInterviewers.filter(i => {
+                const typeMatch = type === "初试" ? i.interviewer_type === "初试面试官" : i.interviewer_type === "复试面试官";
+                const jobMatch = currentJobId ? i.job_id === currentJobId : true;
+                return typeMatch && jobMatch;
+              });
+              if (filtered.length > 0) {
+                scheduleForm.setFieldsValue({ interviewers: filtered.map(i => i.interviewer_name) });
+              } else {
+                scheduleForm.setFieldsValue({ interviewers: [] });
+              }
+            }} disabled={interviewTypeDisabled}>
+              <Radio.Button value="初试">初试</Radio.Button>
+              <Radio.Button value="复试" disabled={interviewTypeDisabled}>复试</Radio.Button>
+            </Radio.Group>
+          </Form.Item>
+          <Form.Item name="interviewers" label="面试官" rules={[{ required: true, message: "请选择或输入面试官" }]}>
             <Select
+              mode="multiple"
               placeholder="请选择或输入面试官"
               showSearch
               allowClear
@@ -1007,7 +1440,7 @@ const Interviews = () => {
               filterOption={(input, option) =>
                 option.children?.toString().toLowerCase().indexOf(input.toLowerCase()) >= 0
               }
-              dropdownRender={(menu) => (
+              popupRender={(menu) => (
                 <>
                   {menu}
                   <Divider style={{ margin: '8px 0' }} />
@@ -1018,27 +1451,71 @@ const Interviews = () => {
                       onChange={(e) => setCustomInterviewer(e.target.value)}
                       style={{ width: 150 }}
                     />
-                    <Button type="link" onClick={handleAddCustomInterviewer}>使用</Button>
+                    <Button type="link" onClick={handleAddCustomInterviewer}>添加</Button>
                   </Space>
                 </>
               )}
             >
-              {jobInterviewers.map(item => (
-                <Option key={item.id} value={item.interviewer_name}>
-                  {item.interviewer_name}
-                  {item.is_default && <Tag color="blue" style={{ marginLeft: 8, fontSize: '10px' }}>默认</Tag>}
-                </Option>
-              ))}
+              {jobInterviewers
+                .filter(i => {
+                  const currentType = scheduleForm.getFieldValue("interview_type") || "初试";
+                  return currentType === "初试" ? i.interviewer_type === "初试面试官" : i.interviewer_type === "复试面试官";
+                })
+                .map(item => (
+                  <Option key={item.id} value={item.interviewer_name}>
+                    {item.interviewer_name}{!item.job_id ? ' (通用)' : ''}
+                  </Option>
+                ))
+              }
             </Select>
           </Form.Item>
           <Form.Item name="interview_date" label="面试时间" rules={[{ required: true, message: "请选择面试时间" }]}>
             <DatePicker showTime format="YYYY-MM-DD HH:mm" placeholder="请选择面试时间" style={{ width: "100%" }} />
           </Form.Item>
-          <Form.Item name="interview_type" label="面试形式" rules={[{ required: true, message: "请选择面试形式" }]}>
-            <Select placeholder="请选择面试形式">
-              <Option value="线下面试">线下面试</Option>
-              <Option value="视频面试">视频面试</Option>
+          <Form.Item name="interview_format" label="面试形式" rules={[{ required: true, message: "请选择面试形式" }]}>
+            <Radio.Group>
+              <Radio.Button value="线下">线下</Radio.Button>
+              <Radio.Button value="线上">线上</Radio.Button>
+            </Radio.Group>
+          </Form.Item>
+          <Form.Item name="interview_status" label="面试状态" rules={[{ required: true, message: "请选择面试状态" }]}>
+            <Select placeholder="请选择面试状态">
+              <Option value="待安排">待安排</Option>
+              <Option value="可安排备选">可安排备选</Option>
+              <Option value="待定">待定</Option>
+              <Option value="其他">其他</Option>
             </Select>
+          </Form.Item>
+          <Form.Item name="reminder_enabled" label="开启提醒" valuePropName="checked">
+            <Checkbox onChange={(e) => {
+              if (!e.target.checked) {
+                scheduleForm.setFieldsValue({ reminder_date: undefined });
+              }
+            }}>设置提醒时间</Checkbox>
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(prevValues, currentValues) => prevValues.reminder_enabled !== currentValues.reminder_enabled}>
+            {({ getFieldValue }) =>
+              getFieldValue("reminder_enabled") ? (
+                <Form.Item name="reminder_date" label="提醒时间" rules={[{ required: true, message: "请选择提醒时间" }]}>
+                  <DatePicker showTime format="YYYY-MM-DD HH:mm" placeholder="请选择提醒时间" style={{ width: "100%" }} />
+                </Form.Item>
+              ) : null
+            }
+          </Form.Item>
+          <Form.Item name="available_time_note" label="可选时间说明">
+            <Input.TextArea rows={2} placeholder="如：10月回国，回京后可安排面试" />
+          </Form.Item>
+          <Form.Item name="status_note" label="状态备注">
+            <Input.TextArea rows={2} placeholder="请填写状态备注信息" />
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(prevValues, currentValues) => prevValues.interview_format !== currentValues.interview_format}>
+            {({ getFieldValue }) =>
+              getFieldValue("interview_format") === "线上" ? (
+                <Form.Item name="meeting_link" label="会议链接">
+                  <Input placeholder="请输入线上会议链接（选填）" />
+                </Form.Item>
+              ) : null
+            }
           </Form.Item>
           <Form.Item style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
             <Button onClick={() => setScheduleModalVisible(false)}>取消</Button>
@@ -1106,13 +1583,24 @@ const Interviews = () => {
             <Descriptions bordered size="small" column={2} style={{ marginBottom: 16 }}>
               <Descriptions.Item label="候选人">{getCandidateName(currentInterview.candidate_id)}</Descriptions.Item>
               <Descriptions.Item label="应聘岗位">{getCandidateInfo(currentInterview.candidate_id).jobTitle}</Descriptions.Item>
-              <Descriptions.Item label="面试官">{currentInterview.interviewer || "-"}</Descriptions.Item>
+              <Descriptions.Item label="面试官">
+                {(() => {
+                  const interviewers = currentInterview.interviewers || [];
+                  if (interviewers.length === 0) {
+                    return currentInterview.interviewer || "-";
+                  }
+                  return interviewers.join("、");
+                })()}
+              </Descriptions.Item>
               <Descriptions.Item label="面试时间">{currentInterview.interview_date || "-"}</Descriptions.Item>
               <Descriptions.Item label="面试结果">
                 <Tag color={getResultColor(currentInterview.result)}>{currentInterview.result}</Tag>
               </Descriptions.Item>
               <Descriptions.Item label="面试形式">{currentInterview.interview_type || "-"}</Descriptions.Item>
               <Descriptions.Item label="面试评价" span={2}>{currentInterview.feedback || "-"}</Descriptions.Item>
+              {canViewCompensation && (
+                <Descriptions.Item label="薪资范围" span={2}>{currentInterview.salary_range || "面议"}</Descriptions.Item>
+              )}
             </Descriptions>
 
             <div style={{ marginBottom: 16 }}>
@@ -1202,6 +1690,49 @@ const Interviews = () => {
           </Form.Item>
           <Form.Item style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
             <Button onClick={() => { setOnboardingModalVisible(false); onboardingForm.resetFields(); }}>取消</Button>
+            <Button type="primary" htmlType="submit">确定</Button>
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title="撤回面试"
+        open={cancelModalVisible}
+        onCancel={() => { setCancelModalVisible(false); setCurrentCancelInterview(null); }}
+        onOk={handleCancelSubmit}
+        okText="确认撤回"
+        cancelText="取消"
+        okButtonProps={{ danger: true }}
+        width={400}
+      >
+        <p>确定要撤回该面试吗？撤回后面试将恢复为初始状态（待确认）。</p>
+      </Modal>
+
+      <Modal
+        title="填写状态备注"
+        open={showStatusNoteModal}
+        onCancel={() => {
+          setShowStatusNoteModal(false);
+          setPendingStatusInterview(null);
+          statusNoteForm.resetFields();
+        }}
+        footer={null}
+        width={500}
+      >
+        <Form form={statusNoteForm} onFinish={handleStatusNoteSubmit}>
+          <Form.Item 
+            name="status_note" 
+            label="备注" 
+            rules={[{ required: true, message: "请填写备注" }]}
+          >
+            <Input.TextArea rows={4} placeholder="请填写状态备注信息" />
+          </Form.Item>
+          <Form.Item style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button onClick={() => {
+              setShowStatusNoteModal(false);
+              setPendingStatusInterview(null);
+              statusNoteForm.resetFields();
+            }}>取消</Button>
             <Button type="primary" htmlType="submit">确定</Button>
           </Form.Item>
         </Form>

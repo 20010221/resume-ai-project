@@ -46,6 +46,60 @@ async def feishu_event_callback(request: Request):
         return JSONResponse({"code": 0, "msg": "success"})
 
 
+# ========== [START] AI卡片增强 - 筛选处理函数 2026-05-07 ==========
+# 功能: 处理候选人筛选操作
+# 回滚: 删除此函数即可恢复原状
+
+async def process_candidate_screening(candidate_id_str: str, decision: str, operator_id: str, message_id: str):
+    """处理候选人筛选操作"""
+    try:
+        candidate_id = int(candidate_id_str)
+    except:
+        logger.error(f"无效的候选人ID: {candidate_id_str}")
+        return JSONResponse({"code": 400, "msg": "invalid candidate_id"})
+
+    candidate = Candidate.get_by_id(candidate_id)
+    if not candidate:
+        return JSONResponse({"code": 404, "msg": "候选人不存在"})
+
+    if candidate.status != "待筛选":
+        return JSONResponse({"code": 400, "msg": f"候选人状态为{candidate.status}，不是待筛选"})
+
+    if decision == "approve":
+        Candidate.update_status(candidate_id, "通过初筛")
+        action_text = "通过初筛"
+    elif decision == "reject":
+        Candidate.update_status(candidate_id, "待淘汰")
+        action_text = "待淘汰"
+    else:
+        return JSONResponse({"code": 400, "msg": "invalid decision"})
+
+    logger.info(f"飞书卡片筛选: candidate_id={candidate_id}, decision={decision}, operator={operator_id}")
+
+    # 更新卡片状态
+    try:
+        await feishu_card_service.update_card_to_processed(message_id, action_text)
+    except Exception as e:
+        logger.warning(f"更新卡片状态失败: {e}")
+
+    # 发送群聊通知
+    job = Job.get_by_id(candidate.job_id) if candidate and candidate.job_id else None
+    try:
+        from app.services.webhook_service import webhook_service
+        message = f"""📋 候选人筛选结果
+候选人：{candidate.name}
+岗位：{job.title if job else '未分配'}
+结果：{action_text}
+操作来源：飞书卡片"""
+        await webhook_service.notify(message)
+    except Exception as e:
+        logger.error(f"发送筛选结果通知失败: {e}")
+
+    return JSONResponse({"code": 0, "msg": "success"})
+
+# ========== [END] AI卡片增强 - 筛选处理函数 ==========
+
+
 async def handle_message_event(body: dict):
     event = body.get("event", {})
     message = event.get("message", {})
@@ -102,6 +156,15 @@ async def handle_card_action_event(body: dict):
         comment = form_value.get("comment", "")
 
     logger.info(f"解析结果: action_type={action_type}, interview_id={interview_id_str}, decision={decision}, comment={comment}")
+
+    # ========== [START] AI卡片增强 - 筛选回调处理 2026-05-07 ==========
+    # 功能: 处理候选人筛选的卡片回调
+    # 回滚: 删除此标记块内的代码即可恢复原状
+    if action_type == "candidate_screening":
+        candidate_id_str = value.get("candidate_id", "")
+        screening_decision = form_value.get("screening_decision", "") if isinstance(form_value, dict) else ""
+        return await process_candidate_screening(candidate_id_str, screening_decision, operator_id, body.get("message", {}).get("message_id", ""))
+    # ========== [END] AI卡片增强 - 筛选回调处理 ==========
 
     try:
         interview_id = int(interview_id_str)

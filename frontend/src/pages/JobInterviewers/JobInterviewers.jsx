@@ -1,56 +1,43 @@
-import { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
-  Card,
   Table,
   Button,
   Modal,
   Form,
   Input,
-  Select,
-  Switch,
   message,
-  Space,
   Popconfirm,
+  Space,
+  Card,
+  Typography,
+  Select,
   Tag,
-  Collapse,
-  Empty,
-  Spin,
 } from "antd";
 import {
   PlusOutlined,
   EditOutlined,
   DeleteOutlined,
-  StarOutlined,
-  TeamOutlined,
   UserOutlined,
 } from "@ant-design/icons";
 import axiosInstance from "../../utils/axiosInstance";
-import "../../styles/theme.css";
+import { useData } from "../../contexts/DataContext";
 
+const { Title } = Typography;
 const { Option } = Select;
-const { Panel } = Collapse;
+
+const INTERVIEWER_TYPES = ["初试面试官", "复试面试官"];
 
 const JobInterviewers = () => {
-  const [jobs, setJobs] = useState([]);
+  const { jobs, refreshInterviewerNames } = useData();
   const [interviewers, setInterviewers] = useState([]);
   const [loading, setLoading] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [editingInterviewer, setEditingInterviewer] = useState(null);
   const [form] = Form.useForm();
 
-  const fetchJobs = useCallback(async () => {
-    try {
-      const response = await axiosInstance.get("/jobs/");
-      setJobs(response.data || []);
-    } catch (error) {
-      console.error("获取岗位列表失败:", error);
-      message.error("获取岗位列表失败");
-    }
-  }, []);
-
   const fetchInterviewers = useCallback(async () => {
+    setLoading(true);
     try {
-      setLoading(true);
       const response = await axiosInstance.get("/job-interviewers/");
       setInterviewers(response.data || []);
     } catch (error) {
@@ -62,67 +49,107 @@ const JobInterviewers = () => {
   }, []);
 
   useEffect(() => {
-    fetchJobs();
     fetchInterviewers();
-  }, [fetchJobs, fetchInterviewers]);
+  }, [fetchInterviewers]);
 
-  const groupedInterviewers = jobs.map((job) => ({
-    job,
-    interviewers: interviewers.filter((i) => i.job_id === job.id),
-  }));
+  const getJobTitle = (jobId) => {
+    if (!jobId) return null;
+    const job = jobs.find((j) => j.id === jobId);
+    return job ? job.title : null;
+  };
+
+  const getJobTitlesForName = (interviewerName) => {
+    const records = interviewers.filter((i) => i.interviewer_name === interviewerName);
+    const jobIds = [...new Set(records.map((i) => i.job_id).filter((id) => id))];
+    if (jobIds.length === 0) return "未分配";
+    return jobIds.map((id) => getJobTitle(id)).filter(Boolean).join("、");
+  };
+
+  const getTypesForName = (interviewerName) => {
+    const records = interviewers.filter((i) => i.interviewer_name === interviewerName);
+    const types = [...new Set(records.map((i) => i.interviewer_type))];
+    return types;
+  };
+
+  const uniqueInterviewers = useMemo(() => {
+    const seen = new Set();
+    return interviewers.filter((i) => {
+      if (seen.has(i.interviewer_name)) return false;
+      seen.add(i.interviewer_name);
+      return true;
+    });
+  }, [interviewers]);
 
   const handleAdd = () => {
     setEditingInterviewer(null);
     form.resetFields();
-    form.setFieldsValue({ is_default: false });
+    form.setFieldsValue({ interviewer_types: ["初试面试官"] });
     setModalVisible(true);
   };
 
-  const handleEdit = (interviewer) => {
-    setEditingInterviewer(interviewer);
+  const handleEdit = (record) => {
+    setEditingInterviewer(record);
+    const sameNameRecords = interviewers.filter(
+      (i) => i.interviewer_name === record.interviewer_name
+    );
+    const currentJobIds = [
+      ...new Set(
+        sameNameRecords
+          .map((i) => i.job_id)
+          .filter((id) => id !== null && id !== undefined)
+      ),
+    ];
+    const currentTypes = [
+      ...new Set(sameNameRecords.map((i) => i.interviewer_type)),
+    ];
     form.setFieldsValue({
-      job_id: interviewer.job_id,
-      interviewer_name: interviewer.interviewer_name,
-      is_default: interviewer.is_default,
+      job_ids: currentJobIds.length > 0 ? currentJobIds : [],
+      interviewer_name: record.interviewer_name,
+      interviewer_types: currentTypes.length > 0 ? currentTypes : ["初试面试官"],
+      department: record.department,
+      contact: record.contact,
     });
     setModalVisible(true);
   };
 
-  const handleDelete = async (interviewerId) => {
+  const handleDelete = async (record) => {
     try {
-      await axiosInstance.delete(`/job-interviewers/${interviewerId}`);
+      const sameNameRecords = interviewers.filter(
+        (i) => i.interviewer_name === record.interviewer_name
+      );
+      for (const r of sameNameRecords) {
+        await axiosInstance.delete(`/job-interviewers/${r.id}`);
+      }
       message.success("删除成功");
       fetchInterviewers();
+      refreshInterviewerNames();
     } catch (error) {
       console.error("删除失败:", error);
       message.error(error.response?.data?.detail || "删除失败");
     }
   };
 
-  const handleSetDefault = async (interviewerId) => {
-    try {
-      await axiosInstance.post(`/job-interviewers/${interviewerId}/set-default`);
-      message.success("已设为默认面试官");
-      fetchInterviewers();
-    } catch (error) {
-      console.error("设置默认失败:", error);
-      message.error(error.response?.data?.detail || "设置默认失败");
-    }
-  };
-
   const handleSubmit = async (values) => {
     try {
       if (editingInterviewer) {
-        await axiosInstance.put(`/job-interviewers/${editingInterviewer.id}`, {
-          interviewer_name: values.interviewer_name,
-          is_default: values.is_default,
-        });
+        await axiosInstance.put(
+          `/job-interviewers/${editingInterviewer.id}/batch`,
+          {
+            interviewer_name: values.interviewer_name,
+            job_ids: values.job_ids || [],
+            interviewer_types: values.interviewer_types || ["初试面试官"],
+            department: values.department,
+            contact: values.contact,
+          }
+        );
         message.success("更新成功");
       } else {
         await axiosInstance.post("/job-interviewers/", {
-          job_id: values.job_id,
+          job_ids: values.job_ids || [],
           interviewer_name: values.interviewer_name,
-          is_default: values.is_default || false,
+          interviewer_types: values.interviewer_types || ["初试面试官"],
+          department: values.department,
+          contact: values.contact,
         });
         message.success("添加成功");
       }
@@ -130,70 +157,100 @@ const JobInterviewers = () => {
       form.resetFields();
       setEditingInterviewer(null);
       fetchInterviewers();
+      refreshInterviewerNames();
     } catch (error) {
       console.error("操作失败:", error);
       message.error(error.response?.data?.detail || "操作失败");
     }
   };
 
+  const getTypeTagColor = (type) => {
+    switch (type) {
+      case "初试面试官":
+        return "blue";
+      case "复试面试官":
+        return "green";
+      default:
+        return "default";
+    }
+  };
+
   const columns = [
     {
-      title: "面试官",
+      title: "面试官姓名",
       dataIndex: "interviewer_name",
       key: "interviewer_name",
+      width: 150,
       render: (text) => (
         <Space>
-          <Tag icon={<UserOutlined />} color="blue">
-            {text}
-          </Tag>
+          <UserOutlined style={{ color: "#1890ff" }} />
+          {text}
         </Space>
       ),
     },
     {
-      title: "默认",
-      dataIndex: "is_default",
-      key: "is_default",
-      width: 80,
-      render: (isDefault) =>
-        isDefault ? (
-          <Tag icon={<StarOutlined />} color="gold">
-            默认
-          </Tag>
-        ) : (
-          "-"
-        ),
+      title: "所属岗位",
+      dataIndex: "interviewer_name",
+      key: "job_titles",
+      width: 200,
+      render: (name) => (
+        <span style={{ color: getJobTitlesForName(name) === "未分配" ? "#999" : undefined }}>
+          {getJobTitlesForName(name)}
+        </span>
+      ),
+    },
+    {
+      title: "面试官类型",
+      dataIndex: "interviewer_name",
+      key: "interviewer_types",
+      width: 150,
+      render: (name) => {
+        const types = getTypesForName(name);
+        return (
+          <Space size={[0, 4]} wrap>
+            {types.map((type) => (
+              <Tag key={type} color={getTypeTagColor(type)}>
+                {type || "初试面试官"}
+              </Tag>
+            ))}
+          </Space>
+        );
+      },
+    },
+    {
+      title: "部门",
+      dataIndex: "department",
+      key: "department",
+      width: 120,
+      render: (val) => val || "-",
+    },
+    {
+      title: "联系方式",
+      dataIndex: "contact",
+      key: "contact",
+      width: 120,
+      render: (val) => val || "-",
     },
     {
       title: "操作",
       key: "action",
       width: 200,
       render: (_, record) => (
-        <Space size="small">
-          {!record.is_default && (
-            <Button
-              type="link"
-              size="small"
-              icon={<StarOutlined />}
-              onClick={() => handleSetDefault(record.id)}
-            >
-              设为默认
-            </Button>
-          )}
+        <Space>
           <Button
             type="link"
-            size="small"
             icon={<EditOutlined />}
             onClick={() => handleEdit(record)}
           >
             编辑
           </Button>
           <Popconfirm
-            title="确定删除该面试官？"
-            onConfirm={() => handleDelete(record.id)}
+            title="确定要删除这个面试官吗？删除将移除该面试官的所有岗位关联。"
+            onConfirm={() => handleDelete(record)}
             okText="确定"
             cancelText="取消"
           >
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+            <Button type="link" danger icon={<DeleteOutlined />}>
               删除
             </Button>
           </Popconfirm>
@@ -203,77 +260,33 @@ const JobInterviewers = () => {
   ];
 
   return (
-    <div>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: 24,
-        }}
-      >
-        <div>
-          <h1 className="page-title">面试官管理</h1>
-          <p className="page-subtitle">管理各岗位的面试官信息</p>
-        </div>
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          className="btn-gradient"
-          onClick={handleAdd}
+    <div style={{ padding: "24px" }}>
+      <Card>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            marginBottom: "16px",
+          }}
         >
-          添加面试官
-        </Button>
-      </div>
+          <Title level={4} style={{ margin: 0 }}>
+            <UserOutlined style={{ marginRight: "8px" }} />
+            面试官管理
+          </Title>
+          <Button type="primary" icon={<PlusOutlined />} onClick={handleAdd}>
+            添加面试官
+          </Button>
+        </div>
 
-      <Spin spinning={loading}>
-        {groupedInterviewers.length === 0 ? (
-          <div className="card" style={{ padding: 40, textAlign: "center" }}>
-            <Empty description="暂无岗位数据，请先添加岗位" />
-          </div>
-        ) : (
-          <Collapse
-            accordion
-            defaultActiveKey={groupedInterviewers[0]?.job?.id?.toString()}
-            style={{ background: "transparent", border: "none" }}
-          >
-            {groupedInterviewers.map(({ job, interviewers: jobInterviewers }) => (
-              <Panel
-                header={
-                  <Space>
-                    <TeamOutlined />
-                    <span style={{ fontWeight: 500 }}>{job.title}</span>
-                    <Tag color="blue">{jobInterviewers.length} 人</Tag>
-                  </Space>
-                }
-                key={job.id}
-                style={{
-                  marginBottom: 16,
-                  borderRadius: 12,
-                  overflow: "hidden",
-                  border: "none",
-                }}
-                className="card"
-              >
-                {jobInterviewers.length === 0 ? (
-                  <Empty
-                    description="该岗位暂无面试官"
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  />
-                ) : (
-                  <Table
-                    dataSource={jobInterviewers}
-                    columns={columns}
-                    rowKey="id"
-                    pagination={false}
-                    size="small"
-                  />
-                )}
-              </Panel>
-            ))}
-          </Collapse>
-        )}
-      </Spin>
+        <Table
+          columns={columns}
+          dataSource={uniqueInterviewers}
+          rowKey="interviewer_name"
+          loading={loading}
+          pagination={{ pageSize: 10 }}
+        />
+      </Card>
 
       <Modal
         title={editingInterviewer ? "编辑面试官" : "添加面试官"}
@@ -287,14 +300,11 @@ const JobInterviewers = () => {
         width={500}
       >
         <Form form={form} layout="vertical" onFinish={handleSubmit}>
-          <Form.Item
-            name="job_id"
-            label="岗位"
-            rules={[{ required: true, message: "请选择岗位" }]}
-          >
+          <Form.Item name="job_ids" label="岗位">
             <Select
-              placeholder="请选择岗位"
-              disabled={!!editingInterviewer}
+              mode="multiple"
+              placeholder="请选择岗位（可多选，可不选）"
+              allowClear
             >
               {jobs.map((job) => (
                 <Option key={job.id} value={job.id}>
@@ -311,31 +321,42 @@ const JobInterviewers = () => {
             <Input placeholder="请输入面试官姓名" maxLength={50} />
           </Form.Item>
           <Form.Item
-            name="is_default"
-            label="设为默认面试官"
-            valuePropName="checked"
+            name="interviewer_types"
+            label="面试官类型"
+            rules={[{ required: true, message: "请选择面试官类型" }]}
           >
-            <Switch checkedChildren="是" unCheckedChildren="否" />
-          </Form.Item>
-          <Form.Item
-            style={{
-              display: "flex",
-              justifyContent: "flex-end",
-              gap: 8,
-              marginBottom: 0,
-            }}
-          >
-            <Button
-              onClick={() => {
-                setModalVisible(false);
-                setEditingInterviewer(null);
-              }}
+            <Select
+              mode="multiple"
+              placeholder="请选择面试官类型（可多选）"
             >
-              取消
-            </Button>
-            <Button type="primary" htmlType="submit">
-              确定
-            </Button>
+              {INTERVIEWER_TYPES.map((type) => (
+                <Option key={type} value={type}>
+                  <Tag color={getTypeTagColor(type)} style={{ marginRight: 4 }}>{type}</Tag>
+                </Option>
+              ))}
+            </Select>
+          </Form.Item>
+          <Form.Item name="department" label="部门">
+            <Input placeholder="请输入部门（可选）" maxLength={50} />
+          </Form.Item>
+          <Form.Item name="contact" label="联系方式">
+            <Input placeholder="请输入联系方式（可选）" maxLength={50} />
+          </Form.Item>
+          <Form.Item>
+            <Space>
+              <Button type="primary" htmlType="submit">
+                {editingInterviewer ? "更新" : "添加"}
+              </Button>
+              <Button
+                onClick={() => {
+                  setModalVisible(false);
+                  setEditingInterviewer(null);
+                  form.resetFields();
+                }}
+              >
+                取消
+              </Button>
+            </Space>
           </Form.Item>
         </Form>
       </Modal>

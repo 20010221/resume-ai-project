@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Card, Row, Col, Progress, List, Tag, Spin, Avatar } from 'antd'
+import { Card, Row, Col, Progress, List, Tag, Spin, Avatar, Badge, Modal, Button } from 'antd'
 import {
   TeamOutlined, ClockCircleOutlined, CheckCircleOutlined,
-  CalendarOutlined, UserOutlined, TrophyOutlined, AuditOutlined
+  CalendarOutlined, UserOutlined, TrophyOutlined, AuditOutlined,
+  BellOutlined, FileTextOutlined, HourglassOutlined
 } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
@@ -15,6 +16,11 @@ dayjs.extend(utc)
 const Dashboard = () => {
   const [stats, setStats] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [announcements, setAnnouncements] = useState([])
+  const [announcementsLoading, setAnnouncementsLoading] = useState(true)
+  const [todoCounts, setTodoCounts] = useState({ pending_approvals: 0, pending_interviews: 0, new_announcements: 0 })
+  const [selectedAnnouncement, setSelectedAnnouncement] = useState(null)
+  const [announcementModalVisible, setAnnouncementModalVisible] = useState(false)
 
   const fetchStats = useCallback(async () => {
     try {
@@ -27,17 +33,42 @@ const Dashboard = () => {
     }
   }, [])
 
+  const fetchAnnouncements = useCallback(async () => {
+    try {
+      setAnnouncementsLoading(true)
+      const response = await axiosInstance.get('/announcements/active')
+      setAnnouncements(response.data.slice(0, 5))
+    } catch (error) {
+      console.error('获取公告列表失败:', error)
+    } finally {
+      setAnnouncementsLoading(false)
+    }
+  }, [])
+
+  const fetchTodoCounts = useCallback(async () => {
+    try {
+      const response = await axiosInstance.get('/announcements/todo')
+      setTodoCounts(response.data)
+    } catch (error) {
+      console.error('获取待办事项失败:', error)
+    }
+  }, [])
+
   useWebSocket({
     'candidate_created': () => fetchStats(),
     'candidate_updated': () => fetchStats(),
     'candidate_deleted': () => fetchStats(),
     'interview_updated': () => fetchStats(),
     'interview_approval_updated': () => fetchStats(),
-  });
+    'announcement_created': () => {
+      fetchAnnouncements()
+      fetchTodoCounts()
+    },
+  })
 
   useEffect(() => {
-    fetchStats()
-  }, [fetchStats])
+    Promise.all([fetchStats(), fetchAnnouncements(), fetchTodoCounts()])
+  }, [fetchStats, fetchAnnouncements, fetchTodoCounts])
 
   const getStatusColor = (status) => {
     switch (status) {
@@ -146,6 +177,42 @@ const Dashboard = () => {
 
   return (
     <div>
+      {(todoCounts.pending_approvals > 0 || todoCounts.pending_interviews > 0 || todoCounts.new_announcements > 0) && (
+        <Row gutter={[20, 20]} style={{ marginBottom: 24 }}>
+          <Col span={24}>
+            <div className="card" style={{ padding: '16px 20px', background: 'linear-gradient(135deg, #FFF7ED, #FEF3C7)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '15px', fontWeight: 600, color: '#92400E' }}>待办事项</span>
+                {todoCounts.pending_approvals > 0 && (
+                  <Badge count={todoCounts.pending_approvals} overflowCount={99} style={{ backgroundColor: '#F59E0B' }}>
+                    <span style={{ fontSize: '14px', color: '#92400E', marginRight: 8 }}>
+                      <HourglassOutlined style={{ marginRight: 4 }} />
+                      待审批
+                    </span>
+                  </Badge>
+                )}
+                {todoCounts.pending_interviews > 0 && (
+                  <Badge count={todoCounts.pending_interviews} overflowCount={99} style={{ backgroundColor: '#6366F1' }}>
+                    <span style={{ fontSize: '14px', color: '#92400E', marginRight: 8 }}>
+                      <CalendarOutlined style={{ marginRight: 4 }} />
+                      待确认面试
+                    </span>
+                  </Badge>
+                )}
+                {todoCounts.new_announcements > 0 && (
+                  <Badge count={todoCounts.new_announcements} overflowCount={99} style={{ backgroundColor: '#10B981' }}>
+                    <span style={{ fontSize: '14px', color: '#92400E' }}>
+                      <BellOutlined style={{ marginRight: 4 }} />
+                      新公告
+                    </span>
+                  </Badge>
+                )}
+              </div>
+            </div>
+          </Col>
+        </Row>
+      )}
+
       <div style={{ marginBottom: 24 }}>
         <h1 className="page-title">仪表盘</h1>
         <p className="page-subtitle">招聘数据总览与分析</p>
@@ -281,6 +348,100 @@ const Dashboard = () => {
           </div>
         </Col>
       </Row>
+
+      <Row gutter={[20, 20]} style={{ marginTop: 24 }}>
+        <Col span={24}>
+          <div className="card" style={{ padding: '20px' }}>
+            <h3 style={{ margin: '0 0 16px 0', fontSize: '18px', fontWeight: 600 }}>
+              <BellOutlined style={{ marginRight: 8, color: '#8B5CF6' }} />
+              最新公告
+            </h3>
+            {announcementsLoading ? (
+              <Spin />
+            ) : announcements.length > 0 ? (
+              <List
+                dataSource={announcements}
+                renderItem={(item) => (
+                  <List.Item
+                    style={{
+                      padding: '12px 0',
+                      borderBottom: '1px solid #F3F4F6',
+                      cursor: 'pointer',
+                    }}
+                    onClick={() => {
+                      setSelectedAnnouncement(item)
+                      setAnnouncementModalVisible(true)
+                      if (!item.is_read && item.id) {
+                        axiosInstance.post(`/announcements/${item.id}/read`).catch(() => {})
+                      }
+                    }}
+                  >
+                    <List.Item.Meta
+                      avatar={
+                        <Avatar style={{ background: 'linear-gradient(135deg, #8B5CF6, #EC4899)' }}>
+                          <FileTextOutlined />
+                        </Avatar>
+                      }
+                      title={
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontWeight: item.is_read ? 400 : 600, color: item.is_read ? '#6B7280' : '#374151' }}>{item.title}</span>
+                          {!item.is_read && (
+                            <Tag color="blue" style={{ borderRadius: '20px', padding: '2px 8px', fontSize: '12px', border: 'none' }}>
+                              未读
+                            </Tag>
+                          )}
+                          <Tag color="green" style={{ borderRadius: '20px', padding: '2px 8px', fontSize: '12px', border: 'none' }}>
+                            有效
+                          </Tag>
+                        </div>
+                      }
+                      description={
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#9CA3AF', marginTop: 4 }}>
+                          <span>{item.content?.substring(0, 100)}{item.content?.length > 100 ? '...' : ''}</span>
+                          <span style={{ marginLeft: 16, whiteSpace: 'nowrap' }}>
+                            {item.created_at ? dayjs.utc(item.created_at).local().format('YYYY-MM-DD HH:mm') : '-'}
+                          </span>
+                        </div>
+                      }
+                    />
+                  </List.Item>
+                )}
+              />
+            ) : (
+              <div style={{ textAlign: 'center', color: '#9CA3AF', padding: '40px 0' }}>
+                <div className="empty-state-icon" style={{ width: '60px', height: '60px', fontSize: '24px' }}>
+                  <BellOutlined />
+                </div>
+                <p>暂无公告</p>
+              </div>
+            )}
+          </div>
+        </Col>
+      </Row>
+
+      <Modal
+        title={selectedAnnouncement?.title}
+        open={announcementModalVisible}
+        onCancel={() => setAnnouncementModalVisible(false)}
+        footer={[
+          <Button key="close" onClick={() => setAnnouncementModalVisible(false)}>关闭</Button>,
+        ]}
+        width={700}
+      >
+        {selectedAnnouncement && (
+          <div>
+            <div style={{ marginBottom: 16, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Tag color="green">有效</Tag>
+              <span style={{ fontSize: '12px', color: '#9CA3AF' }}>
+                发布时间: {selectedAnnouncement.created_at ? dayjs.utc(selectedAnnouncement.created_at).local().format('YYYY-MM-DD HH:mm') : '-'}
+              </span>
+            </div>
+            <div style={{ whiteSpace: 'pre-wrap', color: '#374151', lineHeight: 1.8 }}>
+              {selectedAnnouncement.content}
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   )
 }

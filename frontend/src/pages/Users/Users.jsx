@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
-import { Table, Button, Modal, Form, Input, message, Popconfirm, Tag, Space, Select, Avatar } from 'antd'
-import { PlusOutlined, DeleteOutlined, KeyOutlined, UserOutlined, SearchOutlined } from '@ant-design/icons'
+import { Table, Button, Modal, Form, Input, message, Popconfirm, Tag, Space, Select, Avatar, Tooltip } from 'antd'
+import { PlusOutlined, DeleteOutlined, KeyOutlined, UserOutlined, SearchOutlined, EditOutlined, SaveOutlined, CloseOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
 import axiosInstance from '../../utils/axiosInstance'
@@ -16,9 +16,11 @@ const Users = () => {
   const [modalVisible, setModalVisible] = useState(false)
   const [resetModalVisible, setResetModalVisible] = useState(false)
   const [resetUsername, setResetUsername] = useState('')
-  const [newPassword, setNewPassword] = useState('')
+  const [manualPassword, setManualPassword] = useState('')
   const [searchText, setSearchText] = useState('')
   const [form] = Form.useForm()
+  const [editingUserId, setEditingUserId] = useState(null)
+  const [editingDisplayName, setEditingDisplayName] = useState('')
 
   useEffect(() => {
     fetchUsers()
@@ -55,10 +57,22 @@ const Users = () => {
       message.error('请输入用户名')
       return
     }
+    if (!manualPassword) {
+      message.error('请输入新密码')
+      return
+    }
+    if (manualPassword.length < 6) {
+      message.error('密码长度至少6位')
+      return
+    }
     try {
-      const response = await axiosInstance.post('/auth/reset-password', { username: resetUsername })
-      setNewPassword(response.data.new_password)
+      await axiosInstance.post('/auth/reset-password', {
+        username: resetUsername,
+        new_password: manualPassword
+      })
       message.success('密码重置成功')
+      setResetModalVisible(false)
+      setManualPassword('')
     } catch (error) {
       const errorMsg = error.response?.data?.detail || error.message || '重置失败'
       message.error(errorMsg)
@@ -74,6 +88,35 @@ const Users = () => {
       const errorMsg = error.response?.data?.detail || error.message || '删除失败'
       message.error(errorMsg)
     }
+  }
+
+  const handleUpdateDisplayName = async (userId) => {
+    if (!editingDisplayName.trim()) {
+      message.error('持有人姓名不能为空')
+      return
+    }
+    try {
+      await axiosInstance.put(`/auth/users/${userId}/display-name`, {
+        display_name: editingDisplayName.trim()
+      })
+      message.success('持有人姓名更新成功')
+      setEditingUserId(null)
+      setEditingDisplayName('')
+      fetchUsers()
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || error.message || '更新失败'
+      message.error(errorMsg)
+    }
+  }
+
+  const startEditDisplayName = (record) => {
+    setEditingUserId(record.id)
+    setEditingDisplayName(record.display_name || '')
+  }
+
+  const cancelEditDisplayName = () => {
+    setEditingUserId(null)
+    setEditingDisplayName('')
   }
 
   const getRoleTag = (role) => {
@@ -119,6 +162,56 @@ const Users = () => {
       ),
     },
     {
+      title: '持有人姓名',
+      dataIndex: 'display_name',
+      key: 'display_name',
+      width: 180,
+      render: (display_name, record) => {
+        if (editingUserId === record.id) {
+          return (
+            <Space size="small">
+              <Input
+                value={editingDisplayName}
+                onChange={(e) => setEditingDisplayName(e.target.value)}
+                style={{ width: 100 }}
+                placeholder="输入姓名"
+                onPressEnter={() => handleUpdateDisplayName(record.id)}
+              />
+              <Tooltip title="保存">
+                <Button
+                  type="text"
+                  icon={<SaveOutlined style={{ color: '#10B981' }} />}
+                  onClick={() => handleUpdateDisplayName(record.id)}
+                  size="small"
+                />
+              </Tooltip>
+              <Tooltip title="取消">
+                <Button
+                  type="text"
+                  icon={<CloseOutlined style={{ color: '#EF4444' }} />}
+                  onClick={cancelEditDisplayName}
+                  size="small"
+                />
+              </Tooltip>
+            </Space>
+          )
+        }
+        return (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>{display_name || '-'}</span>
+            <Tooltip title="编辑持有人姓名">
+              <Button
+                type="text"
+                icon={<EditOutlined style={{ color: '#6B7280', fontSize: 12 }} />}
+                onClick={() => startEditDisplayName(record)}
+                size="small"
+              />
+            </Tooltip>
+          </div>
+        )
+      },
+    },
+    {
       title: '角色',
       dataIndex: 'role',
       key: 'role',
@@ -141,7 +234,7 @@ const Users = () => {
             icon={<KeyOutlined style={{ color: '#F59E0B' }} />}
             onClick={() => {
               setResetUsername(record.username)
-              setNewPassword('')
+              setManualPassword('')
               setResetModalVisible(true)
             }}
           >
@@ -253,22 +346,31 @@ const Users = () => {
         onCancel={() => {
           setResetModalVisible(false)
           setResetUsername('')
-          setNewPassword('')
+          setManualPassword('')
         }}
         footer={null}
       >
         <p style={{ marginBottom: 16 }}>将为以下用户重置密码：<strong>{resetUsername}</strong></p>
         <Form layout="vertical">
-          <Form.Item label="新密码" style={{ display: newPassword ? 'block' : 'none' }}>
+          <Form.Item
+            label="新密码"
+            validateStatus={manualPassword.length > 0 && manualPassword.length < 6 ? 'error' : ''}
+            help={manualPassword.length > 0 && manualPassword.length < 6 ? '密码长度至少6位' : ''}
+          >
             <Input.Password
-              value={newPassword}
-              readOnly
-              style={{ backgroundColor: '#F5F7FA' }}
+              value={manualPassword}
+              onChange={(e) => setManualPassword(e.target.value)}
+              placeholder="请输入至少6位密码"
             />
           </Form.Item>
           <Form.Item style={{ marginBottom: 0, textAlign: 'right', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <Button onClick={() => setResetModalVisible(false)}>关闭</Button>
-            <Button type="primary" className="btn-gradient" onClick={handleResetPassword}>
+            <Button
+              type="primary"
+              className="btn-gradient"
+              onClick={handleResetPassword}
+              disabled={manualPassword.length < 6}
+            >
               重置密码
             </Button>
           </Form.Item>

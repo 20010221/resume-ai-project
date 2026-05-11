@@ -64,3 +64,7 @@ def require_access(allowed_roles: list):
         return user
 
     return access_checker
+
+def can_view_compensation(user_role: str) -> bool:
+    """检查用户是否有权限查看待遇信息"""
+    return user_role in ("boss", "admin", "director")

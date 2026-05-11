@@ -261,6 +261,7 @@ class ResumeService:
     def _extract_text_from_pdf(self, pdf_path: str) -> str:
         text = ""
 
+        # Method 1: pdfplumber
         try:
             import pdfplumber
             with pdfplumber.open(pdf_path) as pdf:
@@ -272,27 +273,30 @@ class ResumeService:
                 logger.info(f"pdfplumber提取成功: {pdf_path}, 长度={len(text)}字符")
                 return text
         except ImportError:
-            logger.warning("pdfplumber未安装")
+            logger.debug("pdfplumber未安装")
         except Exception as e:
-            logger.warning(f"pdfplumber提取失败: {str(e)}")
+            logger.debug(f"pdfplumber提取失败: {str(e)}")
 
+        # Method 2: PyMuPDF with blocks (better for formatted PDFs)
         try:
-            import PyPDF2
+            import fitz
+            doc = fitz.open(pdf_path)
             text = ""
-            with open(pdf_path, 'rb') as file:
-                reader = PyPDF2.PdfReader(file)
-                for page in reader.pages:
-                    page_text = page.extract_text()
-                    if page_text:
-                        text += page_text + "\n"
+            for page in doc:
+                blocks = page.get_text("blocks")
+                for block in blocks:
+                    if block[4]:
+                        text += block[4].strip() + "\n"
+            doc.close()
             if text.strip():
-                logger.info(f"PyPDF2提取成功: {pdf_path}, 长度={len(text)}字符")
+                logger.info(f"PyMuPDF (blocks)提取成功: {pdf_path}, 长度={len(text)}字符")
                 return text
         except ImportError:
-            logger.warning("PyPDF2未安装")
+            logger.debug("PyMuPDF(fitz)未安装")
         except Exception as e:
-            logger.warning(f"PyPDF2提取失败: {str(e)}")
+            logger.debug(f"PyMuPDF (blocks)提取失败: {str(e)}")
 
+        # Method 3: PyMuPDF with standard get_text
         try:
             import fitz
             doc = fitz.open(pdf_path)
@@ -306,10 +310,48 @@ class ResumeService:
                 logger.info(f"PyMuPDF提取成功: {pdf_path}, 长度={len(text)}字符")
                 return text
         except ImportError:
-            logger.warning("PyMuPDF(fitz)未安装")
+            logger.debug("PyMuPDF(fitz)未安装")
         except Exception as e:
-            logger.warning(f"PyMuPDF提取失败: {str(e)}")
+            logger.debug(f"PyMuPDF提取失败: {str(e)}")
 
+        # Method 4: PyPDF2
+        try:
+            import PyPDF2
+            text = ""
+            with open(pdf_path, 'rb') as file:
+                reader = PyPDF2.PdfReader(file)
+                for page in reader.pages:
+                    page_text = page.extract_text()
+                    if page_text:
+                        text += page_text + "\n"
+            if text.strip():
+                logger.info(f"PyPDF2提取成功: {pdf_path}, 长度={len(text)}字符")
+                return text
+        except ImportError:
+            logger.debug("PyPDF2未安装")
+        except Exception as e:
+            logger.debug(f"PyPDF2提取失败: {str(e)}")
+
+        # Method 5: pypdfium2 (best for complex formatted PDFs)
+        try:
+            import pypdfium2 as pdfium
+            doc = pdfium.PdfDocument(pdf_path)
+            text = ""
+            for page in doc:
+                textpage = page.get_textpage()
+                page_text = textpage.get_text_range()
+                if page_text:
+                    text += page_text + "\n"
+            doc.close()
+            if text.strip():
+                logger.info(f"pypdfium2提取成功: {pdf_path}, 长度={len(text)}字符")
+                return text
+        except ImportError:
+            logger.debug("pypdfium2未安装")
+        except Exception as e:
+            logger.debug(f"pypdfium2提取失败: {str(e)}")
+
+        # Method 6: OCR fallback
         logger.warning(f"常规PDF文本提取为空，尝试OCR方式提取: {pdf_path}")
         ocr_text = self._extract_text_from_pdf_ocr(pdf_path)
         if ocr_text and ocr_text.strip():
@@ -328,20 +370,22 @@ class ResumeService:
             if tesseract_cmd and os.path.exists(tesseract_cmd):
                 pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
 
-            images = convert_from_path(pdf_path, dpi=300)
+            dpi = int(os.getenv("OCR_DPI", "300"))
+            images = convert_from_path(pdf_path, dpi=dpi)
             text = ""
-            for image in images:
+            for i, image in enumerate(images):
                 try:
                     page_text = pytesseract.image_to_string(image, lang='chi_sim+eng')
                     if page_text:
                         text += page_text + "\n"
+                    logger.debug(f"OCR第{i+1}页提取成功，长度={len(page_text) if page_text else 0}字符")
                 except Exception as page_error:
-                    logger.warning(f"OCR单页提取失败: {str(page_error)}")
+                    logger.warning(f"OCR单页提取失败(页{i+1}): {str(page_error)}")
                     continue
 
             return text
         except ImportError as e:
-            logger.warning(f"OCR依赖未安装(pdf2image/pytesseract): {str(e)}")
+            logger.debug(f"OCR依赖未安装(pdf2image/pytesseract): {str(e)}")
             return ""
         except Exception as e:
             logger.warning(f"OCR提取失败: {str(e)}")

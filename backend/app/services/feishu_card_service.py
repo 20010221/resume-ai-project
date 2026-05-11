@@ -299,6 +299,38 @@ class FeishuCardService:
 
         card["elements"].append({"tag": "action", "elements": [{"tag": "button", "text": {"tag": "plain_text", "content": "查看详情"}, "type": "primary", "url": f"{self.system_url}/candidates/{candidate.id}"}]})
 
+        # ========== [START] AI卡片增强 - 筛选功能 2026-05-07 ==========
+        # 功能: 在AI分析完成卡片中添加筛选下拉和简历查看按钮
+        # 回滚: 删除此标记块内的代码即可恢复原状
+        import json as _json
+        card["elements"].append({"tag": "hr"})
+        card["elements"].append({
+            "tag": "form",
+            "name": "candidate_screening_form",
+            "elements": [
+                {
+                    "tag": "select_static",
+                    "name": "screening_decision",
+                    "placeholder": {"tag": "plain_text", "content": "请选择筛选结果"},
+                    "options": [
+                        {"text": {"tag": "plain_text", "content": "✅ 通过初筛"}, "value": "approve"},
+                        {"text": {"tag": "plain_text", "content": "❌ 待淘汰"}, "value": "reject"}
+                    ]
+                },
+                {
+                    "tag": "button",
+                    "text": {"tag": "plain_text", "content": "提交筛选结果"},
+                    "type": "primary",
+                    "form_action_type": "submit",
+                    "value": _json.dumps({
+                        "action": "candidate_screening",
+                        "candidate_id": candidate.id
+                    })
+                }
+            ]
+        })
+        # ========== [END] AI卡片增强 - 筛选功能 ==========
+
         return card
 
     def build_hr_approval_card(self, interview, candidate, job) -> dict:
@@ -669,6 +701,41 @@ class FeishuCardService:
                 supabase.table("interviews").update({"boss_card_message_id": message_id}).eq("id", interview.id).execute()
             except Exception as e:
                 logger.warning(f"更新面试卡片消息ID失败: {e}")
+
+    async def send_interview_reminder_notification(self, interview, candidate, job, reminder_date: str = None):
+        card = {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": "⏰ 面试提醒"},
+                "template": "orange"
+            },
+            "elements": [
+                {"tag": "div", "fields": [
+                    {"is_short": True, "text": {"tag": "lark_md", "content": f"**候选人**\n{candidate.name if candidate else '未知'}"}},
+                    {"is_short": True, "text": {"tag": "lark_md", "content": f"**应聘岗位**\n{job.title if job else '未分配'}"}}
+                ]},
+                {"tag": "div", "fields": [
+                    {"is_short": True, "text": {"tag": "lark_md", "content": f"**面试官**\n{interview.interviewer if interview else '未分配'}"}},
+                    {"is_short": True, "text": {"tag": "lark_md", "content": f"**HR**\n{interview.hr_name if interview else '未知'}"}}
+                ]},
+                {"tag": "hr"},
+                {"tag": "div", "text": {"tag": "lark_md", "content": f"**提醒时间**: {reminder_date or '未知'}\n\n请及时跟进面试安排！"}},
+                {"tag": "action", "elements": [
+                    {"tag": "button", "text": {"tag": "plain_text", "content": "查看详情"}, "type": "primary", "url": f"{self.system_url}/candidates/{candidate.id if candidate else ''}"}
+                ]}
+            ]
+        }
+
+        hr_name = interview.hr_name if interview else None
+        if hr_name:
+            hr_id = await self.search_feishu_user_by_name(hr_name)
+        else:
+            hr_id = self.get_feishu_open_id_by_role("hr")
+
+        if hr_id:
+            await self.send_card_to_user(hr_id, card, "open_id")
+        else:
+            logger.warning(f"无法找到HR的飞书用户ID，面试提醒发送失败")
 
     async def send_approval_result_notification(self, candidate_name: str, job_title: str, level: str, action: str, approver: str, comment: str = None, target_user_ids: list = None):
         card = self.build_approval_result_card(candidate_name, job_title, level, action, approver, comment)

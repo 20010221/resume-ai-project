@@ -6,6 +6,8 @@ logger = logging.getLogger(__name__)
 
 scheduler_task = None
 scheduler_running = False
+_reminder_check_counter = 0
+_reminder_counter = 0
 
 
 def start_scheduler():
@@ -23,13 +25,53 @@ async def _run_scheduler():
         else:
             scheduler_running = True
             try:
+                await _cleanup_upload_records()
                 await _cleanup_rejected_candidates()
                 await _update_interview_status()
+                await _check_interview_reminders()
+                await _check_pending_approval_reminders()
             except Exception as e:
                 logger.error(f"定时任务执行失败: {str(e)}")
             finally:
                 scheduler_running = False
         await asyncio.sleep(60)
+
+
+async def _cleanup_upload_records():
+    """[ENHANCE-UPLOAD] 清理超过24小时的上传记录（仅删记录，不删文件）"""
+    max_retries = 3
+    retry_delay = 5
+
+    for attempt in range(max_retries):
+        try:
+            from app.database import supabase
+
+            if supabase is None:
+                return
+
+            now = datetime.now()
+            cutoff = (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+
+            response = supabase.table("upload_records").select("id").lt("created_at", cutoff).execute()
+            if response.data:
+                record_ids = [r["id"] for r in response.data]
+                supabase.table("upload_records").delete().in_("id", record_ids).execute()
+                logger.info(f"[ENHANCE-UPLOAD] 已清理 {len(record_ids)} 条超过24小时的上传记录")
+            return
+
+        except Exception as e:
+            error_str = str(e)
+            if attempt < max_retries - 1:
+                if "10060" in error_str or "timed out" in error_str.lower() or "Server disconnected" in error_str:
+                    logger.warning(f"清理上传记录失败（尝试 {attempt+1}/{max_retries}），{retry_delay}秒后重试: {error_str}")
+                    await asyncio.sleep(retry_delay)
+                    retry_delay *= 2
+                else:
+                    logger.error(f"清理上传记录失败: {error_str}")
+                    return
+            else:
+                logger.error(f"清理上传记录失败（已重试{max_retries}次）: {error_str}")
+                return
 
 
 async def _cleanup_rejected_candidates():
@@ -193,3 +235,162 @@ async def _update_interview_status():
             else:
                 logger.error(f"更新面试状态失败（已重试{max_retries}次）: {error_str}")
                 return
+
+
+async def _check_interview_reminders():
+    global _reminder_check_counter
+    _reminder_check_counter += 1
+    if _reminder_check_counter < 15:
+        return
+    _reminder_check_counter = 0
+
+    max_retries = 3
+    retry_delay = 5
+
+    for attempt in range(max_retries):
+        try:
+            from app.database import supabase
+            from app.models.interview import Interview
+            from app.models.candidate import Candidate
+            from app.models.job import Job
+            from app.schemas.interview import InterviewUpdate
+            from app.services.webhook_service import webhook_service
+            from app.services.feishu_card_service import feishu_card_service
+            from app.websocket_manager import manager
+            from datetime import datetime
+
+            if supabase is None:
+                return
+
+            now = datetime.now().isoformat()
+            response = supabase.table("interviews").select("*").eq("reminder_enabled", True).lte("reminder_date", now).execute()
+
+            if not response.data:
+                return
+
+            for interview_row in response.data:
+                interview_id = interview_row["id"]
+                candidate_id = interview_row.get("candidate_id")
+
+                Interview.update(interview_id, InterviewUpdate(reminder_enabled=False))
+
+                candidate = Candidate.get_by_id(candidate_id) if candidate_id else None
+                job = Job.get_by_id(candidate.job_id) if candidate and candidate.job_id else None
+
+                candidate_name = candidate.name if candidate else "未知"
+                job_title = job.title if job else None
+                interviewer = interview_row.get("interviewer", "")
+                hr_name = interview_row.get("hr_name", "")
+                reminder_date = interview_row.get("reminder_date", "")
+
+                try:
+                    await webhook_service.notify_interview_reminder(
+                        candidate_name=candidate_name,
+                        job_title=job_title,
+                        interviewer=interviewer,
+                        hr_name=hr_name,
+                        reminder_date=reminder_date
+                    )
+                except Exception as e:
+                    pass
+
+                try:
+                    interview_obj = Interview.get_by_id(interview_id)
+                    await feishu_card_service.send_interview_reminder_notification(
+                        interview=interview_obj,
+                        candidate=candidate,
+                        job=job,
+                        reminder_date=reminder_date
+                    )
+                except Exception as e:
+                    pass
+
+                try:
+                    await manager.broadcast("interview_reminder", {"id": interview_id, "candidate_id": candidate_id})
+                except Exception as e:
+                    pass
+
+            return
+
+        except Exception as e:
+            error_str = str(e)
+            if attempt < max_retries - 1:
+                if "10060" in error_str or "timed out" in error_str.lower() or "Server disconnected" in error_str:
+                    await asyncio.sleep(retry_delay)
+                    retry_delay *= 2
+                else:
+                    return
+            else:
+                return
+
+
+async def _check_pending_approval_reminders():
+    global _reminder_counter
+    _reminder_counter += 1
+    if _reminder_counter < 30:
+        return
+    _reminder_counter = 0
+
+    try:
+        from app.database import supabase
+        from app.websocket_manager import manager
+
+        if supabase is None:
+            return
+
+        hr_reminders = {}
+        director_reminders = {}
+        boss_count = 0
+
+        pending_hr_resp = supabase.table("interviews").select("hr_name").eq("approval_status", "pending_hr").execute()
+        for row in (pending_hr_resp.data or []):
+            hr_name = row.get("hr_name")
+            if hr_name:
+                hr_reminders[hr_name] = hr_reminders.get(hr_name, 0) + 1
+
+        pending_interviewer_resp = supabase.table("interviews").select("interviewer").eq("approval_status", "pending_interviewer").execute()
+        for row in (pending_interviewer_resp.data or []):
+            interviewer_str = row.get("interviewer", "")
+            if interviewer_str:
+                for name in interviewer_str.replace("、", ",").replace("，", ",").split(","):
+                    name = name.strip()
+                    if name:
+                        director_reminders[name] = director_reminders.get(name, 0) + 1
+
+        pending_boss_resp = supabase.table("interviews").select("id").eq("approval_status", "pending_boss").execute()
+        boss_count = len(pending_boss_resp.data or [])
+
+        for hr_name, count in hr_reminders.items():
+            try:
+                await manager.broadcast("personal_reminder", {
+                    "message": f"您有{count}项面试待审批",
+                    "target_role": "hr",
+                    "target_name": hr_name
+                })
+            except Exception as e:
+                logger.warning(f"发送HR审批提醒WebSocket失败: {e}")
+
+        for director_name, count in director_reminders.items():
+            try:
+                await manager.broadcast("personal_reminder", {
+                    "message": f"您有{count}项面试待审批",
+                    "target_role": "director",
+                    "target_name": director_name
+                })
+            except Exception as e:
+                logger.warning(f"发送面试官审批提醒WebSocket失败: {e}")
+
+        if boss_count > 0:
+            try:
+                await manager.broadcast("personal_reminder", {
+                    "message": f"您有{boss_count}项面试待审批",
+                    "target_role": "boss",
+                    "target_name": None
+                })
+            except Exception as e:
+                logger.warning(f"发送Boss审批提醒WebSocket失败: {e}")
+
+        logger.info(f"审批提醒检查完成: HR({len(hr_reminders)}人), 面试官({len(director_reminders)}人), Boss({boss_count}项)")
+
+    except Exception as e:
+        logger.error(f"审批提醒检查失败: {e}")

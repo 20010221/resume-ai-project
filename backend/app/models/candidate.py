@@ -7,14 +7,64 @@ logger = logging.getLogger(__name__)
 
 class Candidate:
     @staticmethod
-    def get_all():
+    def get_all(page: int = None, page_size: int = None, hr_name: str = None):
         try:
-            response = supabase.table("candidates").select("*").order("created_at", desc=True).execute()
-            logger.info(f"从Supabase获取候选人列表成功，共{len(response.data)}条")
-            return [Candidate._row_to_response(c) for c in response.data]
+            query = supabase.table("candidates").select("*", count="exact").order("created_at", desc=True)
+            if hr_name:
+                query = query.eq("hr_name", hr_name)
+            if page is not None and page_size is not None:
+                start = (page - 1) * page_size
+                end = start + page_size - 1
+                query = query.range(start, end)
+            response = query.execute()
+            total = response.count if hasattr(response, 'count') and response.count is not None else len(response.data)
+            logger.info(f"从Supabase获取候选人列表成功，共{total}条，当前页{page}条数{len(response.data)}")
+            return {
+                "items": [Candidate._row_to_response(c) for c in response.data],
+                "total": total,
+                "page": page,
+                "page_size": page_size
+            }
         except Exception as e:
             logger.error(f"从Supabase获取候选人列表失败: {str(e)}")
             raise Exception(f"获取候选人列表失败: {str(e)}")
+
+    @staticmethod
+    def get_filtered(job_id=None, status=None, name=None, date_from=None, date_to=None, score_min=None, score_max=None, page: int = None, page_size: int = None, hr_name: str = None):
+        try:
+            query = supabase.table("candidates").select("*", count="exact")
+            if job_id:
+                query = query.eq("job_id", job_id)
+            if status:
+                query = query.eq("status", status)
+            if name:
+                query = query.ilike("name", f"%{name}%")
+            if date_from:
+                query = query.gte("created_at", date_from)
+            if date_to:
+                query = query.lte("created_at", date_to)
+            if score_min is not None:
+                query = query.gte("score", score_min)
+            if score_max is not None:
+                query = query.lte("score", score_max)
+            if hr_name:
+                query = query.eq("hr_name", hr_name)
+            if page is not None and page_size is not None:
+                start = (page - 1) * page_size
+                end = start + page_size - 1
+                query = query.range(start, end)
+            response = query.order("created_at", desc=True).execute()
+            total = response.count if hasattr(response, 'count') and response.count is not None else len(response.data)
+            logger.info(f"从Supabase筛选候选人列表成功，共{total}条，当前页{page}条数{len(response.data)}")
+            return {
+                "items": [Candidate._row_to_response(c) for c in response.data],
+                "total": total,
+                "page": page,
+                "page_size": page_size
+            }
+        except Exception as e:
+            logger.error(f"从Supabase筛选候选人列表失败: {str(e)}")
+            raise Exception(f"筛选候选人列表失败: {str(e)}")
 
     @staticmethod
     def get_by_id(candidate_id):
@@ -41,6 +91,34 @@ class Candidate:
             return None
 
     @staticmethod
+    def get_by_job_ids(job_ids: list, page: int = None, page_size: int = None):
+        try:
+            if not job_ids:
+                return {
+                    "items": [],
+                    "total": 0,
+                    "page": page,
+                    "page_size": page_size
+                }
+            query = supabase.table("candidates").select("*", count="exact").in_("job_id", job_ids).order("created_at", desc=True)
+            if page is not None and page_size is not None:
+                start = (page - 1) * page_size
+                end = start + page_size - 1
+                query = query.range(start, end)
+            response = query.execute()
+            total = response.count if hasattr(response, 'count') and response.count is not None else len(response.data)
+            logger.info(f"从Supabase按岗位ID列表获取候选人成功，共{total}条")
+            return {
+                "items": [Candidate._row_to_response(c) for c in response.data],
+                "total": total,
+                "page": page,
+                "page_size": page_size
+            }
+        except Exception as e:
+            logger.error(f"从Supabase按岗位ID列表获取候选人失败: {str(e)}")
+            raise Exception(f"按岗位ID列表获取候选人失败: {str(e)}")
+
+    @staticmethod
     def _row_to_response(candidate):
         if isinstance(candidate, dict):
             return CandidateResponse(
@@ -63,6 +141,8 @@ class Candidate:
                 score_concerns=candidate.get("score_concerns"),
                 recommendation=candidate.get("recommendation"),
                 processing_status=candidate.get("processing_status", "pending"),
+                attachments=candidate.get("attachments"),
+                hr_name=candidate.get("hr_name"),
                 created_at=candidate.get("created_at")
             )
         else:
@@ -87,6 +167,8 @@ class Candidate:
                 score_concerns=candidate["score_concerns"] if "score_concerns" in keys else None,
                 recommendation=candidate["recommendation"] if "recommendation" in keys else None,
                 processing_status=candidate["processing_status"] if "processing_status" in keys else "pending",
+                attachments=candidate["attachments"] if "attachments" in keys else None,
+                hr_name=candidate["hr_name"] if "hr_name" in keys else None,
                 created_at=candidate["created_at"]
             )
 
@@ -106,7 +188,8 @@ class Candidate:
                 "major": candidate.major,
                 "work_years": candidate.work_years,
                 "skills": candidate.skills,
-                "processing_status": candidate.processing_status or "pending"
+                "processing_status": candidate.processing_status or "pending",
+                "hr_name": candidate.hr_name
             }
             response = supabase.table("candidates").insert(data).execute()
             if response.data:
@@ -140,6 +223,7 @@ class Candidate:
                 "score_concerns": candidate.score_concerns,
                 "recommendation": candidate.recommendation,
                 "processing_status": candidate.processing_status,
+                "hr_name": candidate.hr_name,
             }
 
             for field, value in field_map.items():
@@ -195,14 +279,13 @@ class Candidate:
     @staticmethod
     def get_stats():
         try:
-            response = supabase.table("candidates").select("status").execute()
+            status_response = supabase.table("candidates").select("status").execute()
             status_counts = {}
-            for row in response.data:
+            for row in status_response.data:
                 status = row.get("status")
                 status_counts[status] = status_counts.get(status, 0) + 1
 
-            total_response = supabase.table("candidates").select("id", count="exact").execute()
-            total = total_response.count if hasattr(total_response, 'count') else len(response.data)
+            total = sum(status_counts.values())
 
             recent_response = supabase.table("candidates").select("id, name, status, score, created_at").order("created_at", desc=True).limit(5).execute()
             recent = recent_response.data

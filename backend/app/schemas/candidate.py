@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 from datetime import datetime
-from typing import Optional
+from typing import Optional, List
 
 class CandidateBase(BaseModel):
     name: str
@@ -16,6 +16,7 @@ class CandidateBase(BaseModel):
     work_years: Optional[str] = None
     skills: Optional[str] = None
     processing_status: Optional[str] = "pending"
+    hr_name: Optional[str] = None
 
 class CandidateCreate(CandidateBase):
     pass
@@ -39,6 +40,7 @@ class CandidateUpdate(BaseModel):
     score_concerns: Optional[str] = None
     recommendation: Optional[str] = None
     processing_status: Optional[str] = None
+    hr_name: Optional[str] = None
 
 class CandidateResponse(CandidateBase):
     id: int
@@ -49,6 +51,7 @@ class CandidateResponse(CandidateBase):
     score_concerns: Optional[str] = None
     recommendation: Optional[str] = None
     created_at: datetime
+    attachments: Optional[List[dict]] = None
 
     class Config:
         from_attributes = True

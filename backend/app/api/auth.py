@@ -17,6 +17,10 @@ class LoginRequest(BaseModel):
 
 class ResetPasswordRequest(BaseModel):
     username: str
+    new_password: str
+
+class UpdateDisplayNameRequest(BaseModel):
+    display_name: str
 
 @router.post("/register")
 async def register(request: RegisterRequest, current_user=Depends(require_role("boss"))):
@@ -48,7 +52,7 @@ async def list_users(current_user=Depends(require_role("boss"))):
 
 @router.post("/reset-password")
 async def reset_password(request: ResetPasswordRequest, current_user=Depends(require_role("boss"))):
-    result = auth_service.reset_password(request.username)
+    result = auth_service.reset_password(request.username, request.new_password)
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
     return result
@@ -56,6 +60,13 @@ async def reset_password(request: ResetPasswordRequest, current_user=Depends(req
 @router.delete("/users/{user_id}")
 async def delete_user(user_id: int, current_user=Depends(require_role("boss"))):
     result = auth_service.delete_user(user_id)
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
+
+@router.put("/users/{user_id}/display-name")
+async def update_display_name(user_id: int, request: UpdateDisplayNameRequest, current_user=Depends(require_role("boss"))):
+    result = auth_service.update_display_name(user_id, request.display_name)
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["error"])
     return result

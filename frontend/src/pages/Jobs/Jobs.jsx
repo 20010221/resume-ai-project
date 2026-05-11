@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Button, Modal, Form, Input, message, Space, Select, Row, Col, Tag, Popconfirm, Tooltip, Pagination } from 'antd'
+import { Button, Modal, Form, Input, message, Space, Select, Row, Col, Tag, Popconfirm, Tooltip, Pagination, Switch, Table } from 'antd'
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, EyeOutlined, CopyOutlined,
-  DollarOutlined, EnvironmentOutlined, TeamOutlined, BookOutlined, CalendarOutlined
+  EnvironmentOutlined, TeamOutlined, BookOutlined,
+  AppstoreOutlined, UnorderedListOutlined, SearchOutlined, FileTextOutlined
 } from '@ant-design/icons'
 import axiosInstance from '../../utils/axiosInstance'
 import { useWebSocket } from '../../hooks/useWebSocket'
@@ -25,6 +26,8 @@ const Jobs = () => {
   const [detailModalVisible, setDetailModalVisible] = useState(false)
   const [selectedJob, setSelectedJob] = useState(null)
   const [currentPage, setCurrentPage] = useState(1)
+  const [viewMode, setViewMode] = useState('card')
+  const [searchText, setSearchText] = useState('')
   const pageSize = 9
 
   useEffect(() => {
@@ -46,9 +49,6 @@ const Jobs = () => {
       setLoading(false)
     }
   }, [])
-
-  const connectWebSocket = useCallback(() => {
-  }, [fetchJobs]);
 
   useWebSocket({
     'job_created': () => fetchJobs(),
@@ -89,6 +89,20 @@ const Jobs = () => {
     }
   }
 
+  const handleStatusChange = async (jobId, checked) => {
+    try {
+      const newStatus = checked ? 'online' : 'offline'
+      await axiosInstance.patch(`/jobs/${jobId}/status`, { status: newStatus })
+      message.success(checked ? '岗位已上线' : '岗位已下线')
+      fetchJobs()
+    } catch (error) {
+      console.error('状态更新失败:', error)
+      const detail = error.response?.data?.detail || '状态更新失败'
+      message.error(detail)
+      fetchJobs()
+    }
+  }
+
   const openModal = (job = null) => {
     setCurrentJob(job)
     if (job) {
@@ -126,15 +140,144 @@ ${job.requirements}
     })
   }
 
-  const getExperienceColor = (exp) => {
-    if (exp && exp.includes('1')) return '#52c41a'
-    if (exp && exp.includes('3')) return '#fa8c16'
-    return '#722ed1'
-  }
-
   const getEducationBg = (edu) => {
     return 'rgba(139,92,246,0.1)'
   }
+
+  const filteredJobs = jobs.filter(job => {
+    if (!searchText) return true
+    const search = searchText.toLowerCase()
+    return (
+      job.title?.toLowerCase().includes(search) ||
+      job.department?.toLowerCase().includes(search)
+    )
+  })
+
+  const canEdit = currentUser?.role === "director" || currentUser?.role === "boss" || currentUser?.role === "hr"
+
+  const columns = [
+    {
+      title: '职位标题',
+      dataIndex: 'title',
+      key: 'title',
+      width: 180,
+      render: (title, record) => (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontWeight: 500 }}>{title}</span>
+          {record.status === 'offline' && (
+            <Tag style={{ borderRadius: '20px', border: 'none', background: 'rgba(156,163,175,0.2)', color: '#9CA3AF', fontSize: 11, padding: '0 6px' }}>
+              已下线
+            </Tag>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: '部门',
+      dataIndex: 'department',
+      key: 'department',
+      width: 120,
+      render: (dept) => (
+        <span style={{ fontSize: 13, color: '#6B7280' }}>
+          <EnvironmentOutlined style={{ color: '#3B82F6', marginRight: 4 }} />
+          {dept}
+        </span>
+      ),
+    },
+    {
+      title: '薪资范围',
+      dataIndex: 'salary_range',
+      key: 'salary_range',
+      width: 120,
+      render: (salary) => (
+        <span style={{ color: '#10B981', fontWeight: 600, fontSize: 14 }}>{salary || '面议'}</span>
+      ),
+    },
+    {
+      title: '经验',
+      dataIndex: 'experience',
+      key: 'experience',
+      width: 100,
+      render: (exp) => (
+        <Tag style={{ borderRadius: '20px', border: 'none', background: 'rgba(16,185,129,0.1)', color: '#10B981', fontSize: 12, padding: '2px 8px' }}>
+          {exp}
+        </Tag>
+      ),
+    },
+    {
+      title: '学历',
+      dataIndex: 'education',
+      key: 'education',
+      width: 100,
+      render: (edu) => (
+        <Tag style={{ borderRadius: '20px', border: 'none', background: getEducationBg(edu), color: '#7C3AED', fontSize: 12, padding: '2px 8px' }}>
+          {edu}
+        </Tag>
+      ),
+    },
+    {
+      title: () => (
+        <div>
+          <div>投递统计</div>
+          <div style={{ fontSize: 11, color: '#9CA3AF', fontWeight: 400 }}>今日 / 累计</div>
+        </div>
+      ),
+      key: 'stats',
+      width: 120,
+      render: (_, record) => (
+        <span style={{ fontSize: 13 }}>
+          <span style={{ fontWeight: 600, color: '#3B82F6' }}>{record.today_count || 0}</span>
+          <span style={{ margin: '0 4px', color: '#D1D5DB' }}>|</span>
+          <span style={{ fontWeight: 600, color: '#10B981' }}>{record.total_count || 0}</span>
+        </span>
+      ),
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      key: 'status',
+      width: 90,
+      render: (status, record) => (
+        <Switch
+          checked={status !== 'offline'}
+          onChange={(checked) => handleStatusChange(record.id, checked)}
+          disabled={!canEdit}
+          checkedChildren="上线"
+          unCheckedChildren="下线"
+          size="small"
+        />
+      ),
+    },
+    {
+      title: '创建时间',
+      dataIndex: 'created_at',
+      key: 'created_at',
+      width: 160,
+      render: (val) => val ? dayjs.utc(val).local().format('YYYY-MM-DD HH:mm') : '-',
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 140,
+      render: (_, record) => (
+        <Space size="small">
+          <Button type="text" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(record)} style={{ fontSize: 12, padding: '2px 6px', height: 26 }}>
+            详情
+          </Button>
+          {canEdit && (
+            <>
+              <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openModal(record)} style={{ fontSize: 12, padding: '2px 6px', height: 26 }}>
+                编辑
+              </Button>
+              <Popconfirm title="确定删除该岗位？" onConfirm={() => handleDelete(record.id)} okText="确定" cancelText="取消">
+                <Button type="text" size="small" danger icon={<DeleteOutlined />} style={{ fontSize: 12, padding: '2px 6px', height: 26 }} />
+              </Popconfirm>
+            </>
+          )}
+        </Space>
+      ),
+    },
+  ]
 
   return (
     <div>
@@ -143,101 +286,169 @@ ${job.requirements}
           <h1 className="page-title">岗位管理</h1>
           <p className="page-subtitle">发布和管理招聘岗位</p>
         </div>
-        {(currentUser?.role === "director" || currentUser?.role === "boss") && (
+        {canEdit && (
           <Button type="primary" icon={<PlusOutlined />} className="btn-gradient" onClick={() => openModal()}>
             添加新岗位
           </Button>
         )}
       </div>
 
-      <Row gutter={[20, 20]}>
-        {jobs
-          .slice((currentPage - 1) * pageSize, currentPage * pageSize)
-          .map((job) => (
-          <Col xs={24} sm={12} lg={8} key={job.id}>
-            <div className="card" style={{ position: 'relative', overflow: 'hidden', paddingBottom: 0 }}>
-              <div style={{
-                position: 'absolute',
-                bottom: 0,
-                left: 0,
-                right: 0,
-                height: '4px',
-                background: 'linear-gradient(90deg, #3B82F6, #8B5CF6, #EC4899)',
-              }} />
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
-                <div className="icon-box icon-box-purple" style={{ width: 40, height: 40, fontSize: 16 }}>
-                  <TeamOutlined />
-                </div>
-                <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, flex: 1 }}>{job.title}</h3>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
-                <span style={{ color: '#10B981', fontWeight: 600, fontSize: '15px' }}>{job.salary_range || '面议'}</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                <EnvironmentOutlined style={{ color: '#3B82F6', fontSize: 14 }} />
-                <span style={{ fontSize: 13, color: '#6B7280' }}>{job.department}</span>
-              </div>
-              <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-                <Tag style={{ borderRadius: '20px', border: 'none', background: 'rgba(16,185,129,0.1)', color: '#10B981', fontSize: 12, padding: '2px 10px' }}>
-                  {job.experience}
-                </Tag>
-                <Tag style={{ borderRadius: '20px', border: 'none', background: getEducationBg(job.education), color: '#7C3AED', fontSize: 12, padding: '2px 10px' }}>
-                  {job.education}
-                </Tag>
-              </div>
-              <div style={{
-                borderTop: '1px solid #F3F4F6',
-                paddingTop: 12,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: 8,
-              }}>
-                <div style={{ fontSize: 12, color: '#9CA3AF' }}>
-                  <CalendarOutlined style={{ marginRight: 4 }} />
-                  {job.created_at ? dayjs.utc(job.created_at).local().format('YYYY-MM-DD HH:mm') : '-'}
-                </div>
-                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                  <Button type="text" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(job)} style={{ fontSize: 12, padding: '2px 6px', height: 26 }}>
-                    详情
-                  </Button>
-                  {(currentUser?.role === "director" || currentUser?.role === "boss") && (
-                    <>
-                      <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openModal(job)} style={{ fontSize: 12, padding: '2px 6px', height: 26 }}>
-                        编辑
-                      </Button>
-                      <Popconfirm title="确定删除该岗位？" onConfirm={() => handleDelete(job.id)} okText="确定" cancelText="取消">
-                        <Button type="text" size="small" danger icon={<DeleteOutlined />} style={{ fontSize: 12, padding: '2px 6px', height: 26 }} />
-                      </Popconfirm>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-          </Col>
-        ))}
-        {jobs.length === 0 && !loading && (
-          <Col span={24}>
-            <div style={{ textAlign: 'center', padding: '60px 0', color: '#9CA3AF' }}>
-              <div className="empty-state-icon" style={{ width: '60px', height: '60px', fontSize: '24px', margin: '0 auto 12px' }}>
-                <TeamOutlined />
-              </div>
-              <p>暂无岗位数据</p>
-            </div>
-          </Col>
-        )}
-      </Row>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <Button
+            type={viewMode === 'card' ? 'primary' : 'default'}
+            icon={<AppstoreOutlined />}
+            onClick={() => setViewMode('card')}
+            size="small"
+            style={{ borderRadius: 8 }}
+          />
+          <Button
+            type={viewMode === 'list' ? 'primary' : 'default'}
+            icon={<UnorderedListOutlined />}
+            onClick={() => setViewMode('list')}
+            size="small"
+            style={{ borderRadius: 8 }}
+          />
+        </div>
+        <Input
+          placeholder="搜索岗位名称或部门"
+          prefix={<SearchOutlined style={{ color: '#9CA3AF' }} />}
+          value={searchText}
+          onChange={(e) => setSearchText(e.target.value)}
+          allowClear
+          style={{ width: 260, borderRadius: 12 }}
+        />
+      </div>
 
-      {jobs.length > pageSize && (
-        <div style={{ textAlign: 'center', marginTop: 24 }}>
-          <Pagination
-            current={currentPage}
-            pageSize={pageSize}
-            total={jobs.length}
-            onChange={(page) => setCurrentPage(page)}
-            showSizeChanger={false}
-            showTotal={(total) => `共 ${total} 条`}
+      {viewMode === 'card' ? (
+        <>
+          <Row gutter={[20, 20]}>
+            {filteredJobs
+              .slice((currentPage - 1) * pageSize, currentPage * pageSize)
+              .map((job) => (
+              <Col xs={24} sm={12} lg={8} key={job.id}>
+                <div className="card" style={{
+                  position: 'relative',
+                  overflow: 'hidden',
+                  paddingBottom: 0,
+                  opacity: job.status === 'offline' ? 0.5 : 1,
+                  transition: 'opacity 0.3s ease',
+                }}>
+                  <div style={{
+                    position: 'absolute',
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    height: '4px',
+                    background: job.status === 'offline'
+                      ? 'linear-gradient(90deg, #9CA3AF, #D1D5DB, #9CA3AF)'
+                      : 'linear-gradient(90deg, #3B82F6, #8B5CF6, #EC4899)',
+                  }} />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+                    <div className="icon-box icon-box-purple" style={{ width: 40, height: 40, fontSize: 16 }}>
+                      <TeamOutlined />
+                    </div>
+                    <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 600, flex: 1 }}>{job.title}</h3>
+                    {job.status === 'offline' && (
+                      <Tag style={{ borderRadius: '20px', border: 'none', background: 'rgba(156,163,175,0.2)', color: '#9CA3AF', fontSize: 11, padding: '0 8px' }}>
+                        已下线
+                      </Tag>
+                    )}
+                    <span style={{ fontSize: 14, whiteSpace: 'nowrap' }}>
+                      <span style={{ fontWeight: 600, color: '#3B82F6' }}>{job.today_count || 0}</span>
+                      <span style={{ margin: '0 4px', color: '#D1D5DB' }}>|</span>
+                      <span style={{ fontWeight: 600, color: '#10B981' }}>{job.total_count || 0}</span>
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
+                    <span style={{ color: '#10B981', fontWeight: 600, fontSize: '15px' }}>{job.salary_range || '面议'}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                    <EnvironmentOutlined style={{ color: '#3B82F6', fontSize: 14 }} />
+                    <span style={{ fontSize: 13, color: '#6B7280' }}>{job.department}</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+                    <Tag style={{ borderRadius: '20px', border: 'none', background: 'rgba(16,185,129,0.1)', color: '#10B981', fontSize: 12, padding: '2px 10px' }}>
+                      {job.experience}
+                    </Tag>
+                    <Tag style={{ borderRadius: '20px', border: 'none', background: getEducationBg(job.education), color: '#7C3AED', fontSize: 12, padding: '2px 10px' }}>
+                      {job.education}
+                    </Tag>
+                  </div>
+                  <div style={{
+                    borderTop: '1px solid #F3F4F6',
+                    paddingTop: 12,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <Switch
+                        checked={job.status !== 'offline'}
+                        onChange={(checked) => handleStatusChange(job.id, checked)}
+                        disabled={!canEdit}
+                        size="small"
+                      />
+                      <span style={{ fontSize: 12, color: job.status === 'offline' ? '#9CA3AF' : '#10B981' }}>
+                        {job.status === 'offline' ? '已下线' : '上线中'}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      <Button type="text" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(job)} style={{ fontSize: 12, padding: '2px 6px', height: 26 }}>
+                        详情
+                      </Button>
+                      {canEdit && (
+                        <>
+                          <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openModal(job)} style={{ fontSize: 12, padding: '2px 6px', height: 26 }}>
+                            编辑
+                          </Button>
+                          <Popconfirm title="确定删除该岗位？" onConfirm={() => handleDelete(job.id)} okText="确定" cancelText="取消">
+                            <Button type="text" size="small" danger icon={<DeleteOutlined />} style={{ fontSize: 12, padding: '2px 6px', height: 26 }} />
+                          </Popconfirm>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </Col>
+            ))}
+            {filteredJobs.length === 0 && !loading && (
+              <Col span={24}>
+                <div style={{ textAlign: 'center', padding: '60px 0', color: '#9CA3AF' }}>
+                  <div className="empty-state-icon" style={{ width: '60px', height: '60px', fontSize: '24px', margin: '0 auto 12px' }}>
+                    <TeamOutlined />
+                  </div>
+                  <p>暂无岗位数据</p>
+                </div>
+              </Col>
+            )}
+          </Row>
+
+          {filteredJobs.length > pageSize && (
+            <div style={{ textAlign: 'center', marginTop: 24 }}>
+              <Pagination
+                current={currentPage}
+                pageSize={pageSize}
+                total={filteredJobs.length}
+                onChange={(page) => setCurrentPage(page)}
+                showSizeChanger={false}
+                showTotal={(total) => `共 ${total} 条`}
+              />
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+          <Table
+            dataSource={filteredJobs}
+            columns={columns}
+            rowKey="id"
+            loading={loading}
+            pagination={{ pageSize: 10, showTotal: (total) => `共 ${total} 条` }}
+            locale={{ emptyText: "暂无岗位数据" }}
+            rowClassName={(record) => record.status === 'offline' ? 'offline-job-row' : ''}
           />
         </div>
       )}
@@ -263,6 +474,12 @@ ${job.requirements}
           </Form.Item>
           <Form.Item name="education" label="教育背景要求" rules={[{ required: true, message: '请输入教育背景要求' }]}>
             <Input placeholder="请输入教育背景要求，如：本科及以上" />
+          </Form.Item>
+          <Form.Item name="interview_rounds" label="面试轮次" initialValue="initial_and_retest">
+            <Select placeholder="请选择面试轮次">
+              <Option value="only_initial">仅初试</Option>
+              <Option value="initial_and_retest">初试+复试</Option>
+            </Select>
           </Form.Item>
           <Form.Item name="description" label="职位描述" rules={[{ required: true, message: '请输入职位描述' }]}>
             <TextArea rows={4} placeholder="请输入职位描述" />
@@ -313,6 +530,24 @@ ${job.requirements}
                 <BookOutlined style={{ marginRight: 4, color: '#7C3AED' }} />
                 {selectedJob.education}
               </span>
+              {selectedJob.status === 'offline' && (
+                <Tag style={{ borderRadius: '20px', border: 'none', background: 'rgba(156,163,175,0.2)', color: '#9CA3AF' }}>
+                  已下线
+                </Tag>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16, padding: '12px 16px', background: '#F5F7FA', borderRadius: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <FileTextOutlined style={{ color: '#3B82F6', fontSize: 16 }} />
+                <span style={{ fontSize: 13, color: '#6B7280' }}>今日投递</span>
+                <span style={{ fontSize: 18, fontWeight: 700, color: '#3B82F6' }}>{selectedJob.today_count || 0}</span>
+              </div>
+              <div style={{ width: 1, height: 24, background: '#E5E7EB' }} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <TeamOutlined style={{ color: '#10B981', fontSize: 16 }} />
+                <span style={{ fontSize: 13, color: '#6B7280' }}>累计投递</span>
+                <span style={{ fontSize: 18, fontWeight: 700, color: '#10B981' }}>{selectedJob.total_count || 0}</span>
+              </div>
             </div>
             <div style={{ marginBottom: 16 }}>
               <h4 style={{ margin: '0 0 8px', fontSize: '14px', fontWeight: 500 }}>职位描述</h4>

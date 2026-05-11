@@ -183,7 +183,7 @@ class AuthService:
 
     def list_users(self) -> dict:
         try:
-            response = self.supabase.table("user_roles").select("id, user_id, username, email, role, created_at").execute()
+            response = self.supabase.table("user_roles").select("id, user_id, username, email, role, created_at, display_name").execute()
             users = response.data or []
             
             role_priority = {
@@ -206,14 +206,20 @@ class AuthService:
                 "error": str(e)
             }
 
-    def reset_password(self, username: str) -> dict:
+    def reset_password(self, username: str, new_password: str = None) -> dict:
         try:
             print(f"[DEBUG] reset_password called for username: {username}")
-            
+
+            if not new_password or len(new_password) < 6:
+                return {
+                    "success": False,
+                    "error": "密码长度至少6位"
+                }
+
             username_lower = username.lower()
             user_response = self.supabase.table("user_roles").select("user_id, username").eq("username", username_lower).execute()
             print(f"[DEBUG] user_response: {user_response.data}")
-            
+
             if not user_response.data:
                 return {
                     "success": False,
@@ -221,8 +227,7 @@ class AuthService:
                 }
 
             user_id = user_response.data[0]["user_id"]
-            new_password = str(uuid.uuid4())[:8]
-            print(f"[DEBUG] Generated new password for user_id: {user_id}")
+            print(f"[DEBUG] Using provided password for user_id: {user_id}")
 
             try:
                 print(f"[DEBUG] Trying Supabase SDK method...")
@@ -309,6 +314,32 @@ class AuthService:
             return {
                 "success": True,
                 "message": f"用户 {username} 删除成功"
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "error": str(e)
+            }
+
+    def update_display_name(self, user_id: int, display_name: str) -> dict:
+        try:
+            user_record = self.supabase.table("user_roles").select("id, username").eq("id", user_id).execute()
+            
+            if not user_record.data:
+                return {
+                    "success": False,
+                    "error": "用户不存在"
+                }
+            
+            username = user_record.data[0].get("username", "unknown")
+            
+            self.supabase.table("user_roles").update({"display_name": display_name}).eq("id", user_id).execute()
+            
+            return {
+                "success": True,
+                "message": f"用户 {username} 的持有人姓名已更新为 {display_name}",
+                "user_id": user_id,
+                "display_name": display_name
             }
         except Exception as e:
             return {
