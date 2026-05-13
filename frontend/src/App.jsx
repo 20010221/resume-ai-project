@@ -17,6 +17,7 @@ import {
 import axiosInstance from "./utils/axiosInstance";
 import { useWebSocket } from "./hooks/useWebSocket";
 import { DataProvider } from "./contexts/DataContext";
+import ErrorBoundary from "./components/ErrorBoundary";
 import "./App.css";
 import "./styles/theme.css";
 import dayjs from "dayjs";
@@ -38,7 +39,9 @@ const TalentPool = lazy(() => import("./pages/TalentPool/TalentPool"));
 
 const PageLoader = () => (
   <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60vh' }}>
-    <Spin size="large" tip="加载中..." />
+    <Spin size="large" tip="加载中...">
+      <div style={{ padding: 50 }} />
+    </Spin>
   </div>
 );
 
@@ -81,6 +84,7 @@ const roleNames = {
 };
 
 const AppContent = () => {
+  const { message: antMessage } = AntApp.useApp();
   const [current, setCurrent] = useState("dashboard");
   const navigate = useNavigate();
   const location = useLocation();
@@ -165,7 +169,7 @@ const AppContent = () => {
     'personal_reminder': (data) => {
       fetchTodoCounts();
       if (data && data.message) {
-        message.info(data.message);
+        antMessage.info(data.message);
       }
       setBellBlinking(true);
       setTimeout(() => setBellBlinking(false), 5000);
@@ -178,6 +182,30 @@ const AppContent = () => {
     const interval = setInterval(fetchTodoCounts, 120000);
     return () => clearInterval(interval);
   }, [fetchTodoCounts, fetchAnnouncementList]);
+
+  useEffect(() => {
+    const pendingAnnouncements = localStorage.getItem('pendingAnnouncements');
+    if (pendingAnnouncements) {
+      try {
+        const announcements = JSON.parse(pendingAnnouncements);
+        localStorage.removeItem('pendingAnnouncements');
+        
+        if (announcements && announcements.length > 0) {
+          setTimeout(() => {
+            setSelectedAnnouncement(announcements[0]);
+            setAnnouncementDetailModalVisible(true);
+            
+            if (announcements.length > 1) {
+              antMessage.info(`您有${announcements.length}条未读公告`);
+            }
+          }, 500);
+        }
+      } catch (error) {
+        console.error('解析待展示公告失败:', error);
+        localStorage.removeItem('pendingAnnouncements');
+      }
+    }
+  }, []);
 
   const handleMenuClick = useCallback((e) => {
     setCurrent(e.key);
@@ -460,16 +488,16 @@ const AppContent = () => {
             >
               <Suspense fallback={<PageLoader />}>
               <Routes>
-                <Route path="/dashboard" element={<Dashboard />} />
-                <Route path="/resumeUpload" element={<ResumeUpload />} />
-                <Route path="/candidates" element={<Candidates />} />
-                <Route path="/interviews" element={<Interviews />} />
-                <Route path="/jobs" element={<Jobs />} />
-                <Route path="/jobInterviewers" element={<JobInterviewers />} />
-                <Route path="/hrs" element={<HRs />} />
-                <Route path="/users" element={<Users />} />
-                <Route path="/announcements" element={<Announcements />} />
-              <Route path="/talentPool" element={<TalentPool />} />
+                <Route path="/dashboard" element={<ErrorBoundary><Dashboard /></ErrorBoundary>} />
+                <Route path="/resumeUpload" element={<ErrorBoundary><ResumeUpload /></ErrorBoundary>} />
+                <Route path="/candidates" element={<ErrorBoundary><Candidates /></ErrorBoundary>} />
+                <Route path="/interviews" element={<ErrorBoundary><Interviews /></ErrorBoundary>} />
+                <Route path="/jobs" element={<ErrorBoundary><Jobs /></ErrorBoundary>} />
+                <Route path="/jobInterviewers" element={<ErrorBoundary><JobInterviewers /></ErrorBoundary>} />
+                <Route path="/hrs" element={<ErrorBoundary><HRs /></ErrorBoundary>} />
+                <Route path="/users" element={<ErrorBoundary><Users /></ErrorBoundary>} />
+                <Route path="/announcements" element={<ErrorBoundary><Announcements /></ErrorBoundary>} />
+                <Route path="/talentPool" element={<ErrorBoundary><TalentPool /></ErrorBoundary>} />
                 <Route path="/" element={<Navigate to={getDefaultRoute()} />} />
               </Routes>
               </Suspense>
