@@ -20,6 +20,11 @@ class WebhookService:
         self.max_retries = 3
         self.retry_delay = 2
         self._token_cache = {"token": None, "expire_time": 0}
+        
+        if not self.feishu_chat_id:
+            logger.warning("FEISHU_CHAT_ID 未配置，飞书通知将不会发送")
+        if not self.feishu_app_id or not self.feishu_app_secret:
+            logger.warning("飞书应用凭证未配置，飞书通知将不会发送")
 
     # ========== 原 Webhook 模式（已禁用，可回退）==========
     # async def send_with_retry(self, webhook_url: str, payload: dict, platform_name: str) -> bool:
@@ -378,6 +383,10 @@ HR审批：{hr_approver} 已通过
 
     async def notify_interview_reminder(self, candidate_name, job_title, interviewer, hr_name, reminder_date):
         message = f"⏰ 面试提醒\n\n候选人：{candidate_name}\n应聘岗位：{job_title or '未知'}\n面试官：{interviewer or '未分配'}\nHR：{hr_name or '未知'}\n提醒时间：{reminder_date}\n\n请及时跟进面试安排！"
+        await self.notify(message)
+
+    async def notify_interview_schedule_reminder(self, candidate_name, job_title, reminder_minutes):
+        message = f"📅 面试安排提醒\n\n候选人：{candidate_name}\n应聘岗位：{job_title or '未知'}\n\n该候选人通过初筛已超过{reminder_minutes}分钟，请及时安排面试！"
         await self.notify(message)
 
     async def notify_approval_result(

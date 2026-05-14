@@ -1,8 +1,6 @@
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks, Depends, Request
-from fastapi.responses import StreamingResponse
 from app.models.candidate import Candidate
 from app.models.job import Job
-from app.models.job_interviewer import JobInterviewer
 from app.schemas.candidate import CandidateCreate, CandidateUpdate, CandidateResponse
 from app.services.resume_service import ResumeService
 from app.services.ai_service import AIService
@@ -18,8 +16,6 @@ import logging
 import uuid
 import shutil
 import time
-import io
-import hashlib
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -40,7 +36,7 @@ def get_resume_service():
     return _resume_service
 
 ALLOWED_EXTENSIONS = {'.pdf', '.docx', '.doc', '.txt'}
-MAX_FILE_SIZE = 50 * 1024 * 1024
+MAX_FILE_SIZE = 10 * 1024 * 1024
 
 def validate_file(file: UploadFile):
     file_extension = os.path.splitext(file.filename)[1].lower()
@@ -160,97 +156,57 @@ async def get_resume_file(candidate_id: int, current_user=Depends(require_access
         raise HTTPException(status_code=404, detail="简历文件不存在")
 
     try:
+        logger.info(f"下载简历文件: candidate_id={candidate_id}, resume_path={candidate.resume_path}")
         file_content = await get_resume_service().download(candidate.resume_path)
-        file_name = os.path.basename(candidate.resume_path)
+        logger.info(f"简历文件下载成功: candidate_id={candidate_id}, 大小={len(file_content)} bytes")
 
-        ext = os.path.splitext(file_name)[1].lower()
-        mime_types = {
+        filename = os.path.basename(candidate.resume_path)
+        if filename.startswith("local://"):
+            filename = filename.replace("local://", "")
+        if filename.startswith("supabase://"):
+            filename = filename.replace("supabase://", "")
+
+        file_extension = os.path.splitext(filename)[1].lower()
+        if not file_extension:
+            file_extension = ".pdf"
+
+        content_type = {
             '.pdf': 'application/pdf',
             '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            '.doc': 'application/msword',
             '.txt': 'text/plain',
-            '.doc': 'application/msword'
-        }
-        mime_type = mime_types.get(ext, 'application/octet-stream')
+        }.get(file_extension, 'application/octet-stream')
 
-        return StreamingResponse(
-            io.BytesIO(file_content),
-            media_type=mime_type,
-            headers={"Content-Disposition": f"inline; filename=\"{file_name}\""}
+        logger.info(f"返回简历文件: filename={filename}, content_type={content_type}, size={len(file_content)} bytes")
+
+        from fastapi.responses import Response
+        return Response(
+            content=file_content,
+            media_type=content_type,
+            headers={
+                "Content-Disposition": f"inline; filename={filename}",
+                "Cache-Control": "no-cache"
+            }
         )
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"读取简历文件失败: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"读取简历文件失败: {str(e)}")
+        logger.error(f"下载简历文件失败: candidate_id={candidate_id}, error={str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"下载简历文件失败: {str(e)}")
 
 
-@router.get("/")
+@router.get("/", response_model=list[CandidateResponse])
 async def get_candidates(
     job_id: int = None,
     status: str = None,
-    name: str = None,
-    date_from: str = None,
-    date_to: str = None,
-    score_min: int = None,
-    score_max: int = None,
-    page: int = None,
-    page_size: int = None,
     current_user=Depends(require_access(["director", "hr"]))
 ):
-    user_role = current_user.get("role", "")
-    hr_name = None
-    director_job_ids = None
-
-    if user_role == "hr":
-        hr_name = current_user.get("display_name")
-    elif user_role == "director":
-        from app.database import supabase as _supabase
-        director_name = current_user.get("display_name")
-        try:
-            ji_response = _supabase.table("job_interviewers").select("job_id").eq("interviewer_name", director_name).execute()
-            director_job_ids = list(set([row["job_id"] for row in ji_response.data if row.get("job_id") is not None]))
-        except Exception as e:
-            logger.error(f"获取总监分配岗位失败: {str(e)}")
-            director_job_ids = []
-
-    if director_job_ids is not None:
-        if not director_job_ids:
-            return {"items": [], "total": 0, "page": page, "page_size": page_size}
-        has_extra_filters = name or date_from or date_to or score_min is not None or score_max is not None
-        if has_extra_filters or job_id or status:
-            if job_id and job_id not in director_job_ids:
-                return {"items": [], "total": 0, "page": page, "page_size": page_size}
-            filtered_job_ids = [job_id] if job_id and job_id in director_job_ids else director_job_ids
-            result = Candidate.get_by_job_ids(filtered_job_ids, page=page, page_size=page_size)
-            if status:
-                result["items"] = [c for c in result["items"] if c.status == status]
-                result["total"] = len(result["items"])
-            if name:
-                result["items"] = [c for c in result["items"] if name.lower() in (c.name or "").lower()]
-                result["total"] = len(result["items"])
-            if date_from:
-                result["items"] = [c for c in result["items"] if c.created_at and c.created_at >= date_from]
-                result["total"] = len(result["items"])
-            if date_to:
-                result["items"] = [c for c in result["items"] if c.created_at and c.created_at <= date_to]
-                result["total"] = len(result["items"])
-            if score_min is not None:
-                result["items"] = [c for c in result["items"] if c.score is not None and c.score >= score_min]
-                result["total"] = len(result["items"])
-            if score_max is not None:
-                result["items"] = [c for c in result["items"] if c.score is not None and c.score <= score_max]
-                result["total"] = len(result["items"])
-            return result
-        return Candidate.get_by_job_ids(director_job_ids, page=page, page_size=page_size)
-
-    has_extra_filters = name or date_from or date_to or score_min is not None or score_max is not None
-    if has_extra_filters or job_id or status:
-        return Candidate.get_filtered(
-            job_id=job_id, status=status, name=name,
-            date_from=date_from, date_to=date_to,
-            score_min=score_min, score_max=score_max,
-            page=page, page_size=page_size,
-            hr_name=hr_name
-        )
-    return Candidate.get_all(page=page, page_size=page_size, hr_name=hr_name)
+    all_candidates = Candidate.get_all()
+    if job_id:
+        all_candidates = [c for c in all_candidates if c.job_id == job_id]
+    if status:
+        all_candidates = [c for c in all_candidates if c.status == status]
+    return all_candidates
 
 
 @router.get("/{candidate_id}", response_model=CandidateResponse)
@@ -258,24 +214,6 @@ async def get_candidate(candidate_id: int, current_user=Depends(require_access([
     candidate = Candidate.get_by_id(candidate_id)
     if not candidate:
         raise HTTPException(status_code=404, detail="候选人不存在")
-
-    user_role = current_user.get("role", "")
-
-    if user_role == "hr":
-        if candidate.hr_name != current_user.get("display_name"):
-            raise HTTPException(status_code=403, detail="权限不足")
-    elif user_role == "director":
-        from app.database import supabase as _supabase
-        director_name = current_user.get("display_name")
-        try:
-            ji_response = _supabase.table("job_interviewers").select("job_id").eq("interviewer_name", director_name).execute()
-            director_job_ids = list(set([row["job_id"] for row in ji_response.data if row.get("job_id") is not None]))
-        except Exception as e:
-            logger.error(f"获取总监分配岗位失败: {str(e)}")
-            director_job_ids = []
-        if candidate.job_id not in director_job_ids:
-            raise HTTPException(status_code=403, detail="权限不足")
-
     return candidate
 
 
@@ -298,6 +236,7 @@ async def upload_resume_and_create(
     name: str = Form(None),
     email: str = Form(None),
     phone: str = Form(None),
+    skip_duplicate_check: bool = Form(False),
     current_user=Depends(require_roles(["hr", "director"]))
 ):
     logger.info(f"开始处理简历上传, 文件: {file.filename}, 岗位ID={job_id}")
@@ -308,20 +247,23 @@ async def upload_resume_and_create(
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(status_code=400, detail=f"文件大小超过限制（最大{MAX_FILE_SIZE // (1024*1024)}MB)")
 
-    file_hash = hashlib.md5(f"{file.filename}_{len(content)}".encode()).hexdigest()
+    import hashlib
+    file_hash = hashlib.sha256(content).hexdigest()
+    logger.info(f"文件哈希计算完成: {file_hash[:16]}...")
 
-    if email and email != f"unknown_{uuid.uuid4().hex[:8]}@unknown.local":
-        existing_email = Candidate.get_by_email(email)
-        if existing_email:
+    if not skip_duplicate_check:
+        existing_candidate = Candidate.get_by_file_hash(file_hash)
+        if existing_candidate:
+            logger.info(f"检测到重复简历: file_hash={file_hash[:16]}..., 已有候选人ID={existing_candidate.id}")
             raise HTTPException(
                 status_code=409,
                 detail={
-                    "message": "该邮箱已存在",
+                    "message": "该简历已存在",
                     "existing_candidate": {
-                        "id": existing_email.id,
-                        "name": existing_email.name,
-                        "email": existing_email.email,
-                        "status": existing_email.status
+                        "id": existing_candidate.id,
+                        "name": existing_candidate.name,
+                        "email": existing_candidate.email,
+                        "status": existing_candidate.status,
                     }
                 }
             )
@@ -365,6 +307,8 @@ async def upload_resume_and_create(
                     job_id = best_match.id
                     logger.info(f"自动匹配成功: 岗位ID={job_id}, 岗位={best_match.title}")
 
+        hr_name = current_user.get("display_name") or current_user.get("username", "HR")
+
         candidate_data = CandidateCreate(
             name=candidate_name,
             email=candidate_email,
@@ -376,7 +320,8 @@ async def upload_resume_and_create(
             work_years=None,
             skills=None,
             processing_status="pending",
-            hr_name=current_user.get("display_name") if current_user else None
+            hr_name=hr_name,
+            file_hash=file_hash
         )
 
         created_candidate = Candidate.create(candidate_data)
@@ -448,8 +393,110 @@ async def update_candidate(candidate_id: int, candidate: CandidateUpdate, curren
     return updated_candidate
 
 
+@router.put("/{candidate_id}/status")
+async def update_candidate_status(candidate_id: int, status_data: dict, current_user=Depends(require_access(["hr", "director"]))):
+    candidate = Candidate.get_by_id(candidate_id)
+    if not candidate:
+        raise HTTPException(status_code=404, detail="候选人不存在")
+    
+    new_status = status_data.get("status")
+    if not new_status:
+        raise HTTPException(status_code=400, detail="状态不能为空")
+    
+    valid_statuses = [
+        "待筛选", "通过初筛", "待淘汰", "已安排面试", "面试中", "已面试",
+        "待HR审批", "待总监审批", "待老板审批", "面试通过", "面试未通过",
+        "待通知入职", "待入职", "已入职", "已离职"
+    ]
+    if new_status not in valid_statuses:
+        raise HTTPException(status_code=400, detail=f"无效的状态: {new_status}")
+    
+    updated_candidate = Candidate.update(candidate_id, CandidateUpdate(status=new_status))
+    if not updated_candidate:
+        raise HTTPException(status_code=500, detail="状态更新失败")
+    
+    await manager.broadcast("candidate_updated", {"id": candidate_id, "status": new_status})
+    return {"message": "状态更新成功", "candidate": updated_candidate}
+
+
+@router.put("/{candidate_id}/schedule-onboard")
+async def schedule_onboard(
+    candidate_id: int,
+    onboard_data: dict,
+    current_user=Depends(require_access(["hr", "director"]))
+):
+    """
+    人事安排入职时间
+    将候选人状态从"待通知入职"更新为"待入职"
+    """
+    candidate = Candidate.get_by_id(candidate_id)
+    if not candidate:
+        raise HTTPException(status_code=404, detail="候选人不存在")
+    
+    if candidate.status != "待通知入职":
+        raise HTTPException(status_code=400, detail="只有待通知入职的候选人才能安排入职")
+    
+    onboard_date = onboard_data.get("onboard_date")
+    hire_notes = onboard_data.get("hire_notes", "")
+    
+    if not onboard_date:
+        raise HTTPException(status_code=400, detail="入职日期不能为空")
+    
+    updated_candidate = Candidate.update(candidate_id, CandidateUpdate(
+        status="待入职",
+        onboard_date=onboard_date,
+        hire_notes=hire_notes
+    ))
+    
+    if not updated_candidate:
+        raise HTTPException(status_code=500, detail="安排入职失败")
+    
+    logger.info(f"安排入职成功: candidate_id={candidate_id}, onboard_date={onboard_date}, 操作人={current_user.get('email')}")
+    
+    await manager.broadcast("candidate_updated", {"id": candidate_id, "status": "待入职"})
+    
+    return {
+        "message": "入职安排成功",
+        "candidate": updated_candidate
+    }
+
+
+@router.put("/{candidate_id}/confirm-onboard")
+async def confirm_onboard(
+    candidate_id: int,
+    current_user=Depends(require_access(["hr", "director"]))
+):
+    """
+    确认候选人已入职
+    将状态从"待入职"更新为"已入职"
+    """
+    candidate = Candidate.get_by_id(candidate_id)
+    if not candidate:
+        raise HTTPException(status_code=404, detail="候选人不存在")
+    
+    if candidate.status != "待入职":
+        raise HTTPException(status_code=400, detail="只有待入职的候选人才能确认入职")
+    
+    updated_candidate = Candidate.update(candidate_id, CandidateUpdate(
+        status="已入职",
+        hire_date=datetime.now()
+    ))
+    
+    if not updated_candidate:
+        raise HTTPException(status_code=500, detail="确认入职失败")
+    
+    logger.info(f"确认入职成功: candidate_id={candidate_id}, 操作人={current_user.get('email')}")
+    
+    await manager.broadcast("candidate_updated", {"id": candidate_id, "status": "已入职"})
+    
+    return {
+        "message": "入职确认成功",
+        "candidate": updated_candidate
+    }
+
+
 @router.delete("/{candidate_id}")
-async def delete_candidate(candidate_id: int, current_user=Depends(require_access(["hr"]))):
+async def delete_candidate(candidate_id: int, current_user=Depends(require_access(["hr", "director"]))):
     candidate = Candidate.get_by_id(candidate_id)
     if not candidate:
         raise HTTPException(status_code=404, detail="候选人不存在")

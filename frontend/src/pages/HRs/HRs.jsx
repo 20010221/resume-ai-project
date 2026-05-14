@@ -5,7 +5,7 @@ import {
   Modal,
   Form,
   Input,
-  message,
+  App,
   Popconfirm,
   Space,
   Card,
@@ -18,10 +18,12 @@ import {
   UserOutlined,
 } from "@ant-design/icons";
 import axiosInstance from "../../utils/axiosInstance";
+import { useMessage } from "../../hooks/useMessage";
 
 const { Title } = Typography;
 
 const HRs = () => {
+  const message = useMessage();
   const [hrs, setHRs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);

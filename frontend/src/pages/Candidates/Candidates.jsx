@@ -7,7 +7,7 @@ import {
   Form,
   Input,
   InputNumber,
-  message,
+  App,
   Space,
   Select,
   Dropdown,
@@ -48,12 +48,14 @@ import {
   PlusOutlined,
   MinusCircleOutlined,
   DatabaseOutlined,
+  EyeOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import utc from "dayjs/plugin/utc";
 
 dayjs.extend(utc);
 import axiosInstance from "../../utils/axiosInstance";
+import { useMessage } from "../../hooks/useMessage";
 import { useWebSocket } from "../../hooks/useWebSocket";
 import "../../styles/theme.css";
 import SmartDateRangePicker from "./components/SmartDateRangePicker";
@@ -62,6 +64,7 @@ const { Option } = Select;
 const { Dragger } = Upload;
 
 const Candidates = () => {
+  const message = useMessage();
   const [candidates, setCandidates] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -76,12 +79,22 @@ const Candidates = () => {
   const [resumeLoading, setResumeLoading] = useState(false);
   const [resumeContent, setResumeContent] = useState("");
   const [resumeFileUrl, setResumeFileUrl] = useState(null);
+  const [resumeFileSize, setResumeFileSize] = useState(null);
   const [attachments, setAttachments] = useState([]);
   const [attachmentsLoading, setAttachmentsLoading] = useState(false);
+  // 分片上传进度state
+  const [uploadProgress, setUploadProgress] = useState({});
+  const [uploadingFiles, setUploadingFiles] = useState({});
+  // 图片blob URL缓存
+  const [imageBlobUrls, setImageBlobUrls] = useState({});
   // [ENHANCE-UPLOAD] 视频预览弹窗state
   const [videoPreviewVisible, setVideoPreviewVisible] = useState(false);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState("");
   const [videoPreviewName, setVideoPreviewName] = useState("");
+  // PDF预览弹窗state
+  const [pdfPreviewVisible, setPdfPreviewVisible] = useState(false);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState("");
+  const [pdfPreviewName, setPdfPreviewName] = useState("");
   const [duplicateModalVisible, setDuplicateModalVisible] = useState(false);
   const [duplicateCandidate, setDuplicateCandidate] = useState(null);
   const [scoringCriteria, setScoringCriteria] = useState(null);
@@ -91,6 +104,8 @@ const Candidates = () => {
   const [addToPoolModalVisible, setAddToPoolModalVisible] = useState(false);
   const [addToPoolCandidate, setAddToPoolCandidate] = useState(null);
   const [addToPoolCategory, setAddToPoolCategory] = useState("hiring_reserve");
+  const [onboardModalVisible, setOnboardModalVisible] = useState(false);
+  const [onboardCandidate, setOnboardCandidate] = useState(null);
   const [pagination, setPagination] = useState({ current: 1, pageSize: 10, total: 0 });
 
   useEffect(() => {
@@ -103,6 +118,7 @@ const Candidates = () => {
   }, []);
 
   const isDirector = user?.role === "director" || user?.role === "boss" || user?.role === "admin" || user?.role === "hr";
+  const isHr = user?.role === "hr" || user?.role === "boss" || user?.role === "admin";
 
   const fetchCandidates = useCallback(async (page = 1, pageSize = 10) => {
     try {
@@ -234,6 +250,54 @@ const Candidates = () => {
     }
   };
 
+  const handleNotifyOnboarding = async (id) => {
+    try {
+      await axiosInstance.put(`/candidates/${id}/status`, { status: "待通知入职" });
+      message.success("已标记为待通知入职");
+      fetchCandidates();
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || error.message || "操作失败";
+      message.error(errorMsg);
+      console.error("标记待通知入职失败:", error);
+    }
+  };
+
+  const handleConfirmOnboarding = async (id) => {
+    try {
+      await axiosInstance.put(`/candidates/${id}/status`, { status: "待入职" });
+      message.success("已确认待入职");
+      fetchCandidates();
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || error.message || "操作失败";
+      message.error(errorMsg);
+      console.error("确认待入职失败:", error);
+    }
+  };
+
+  const handleOnboarded = async (id) => {
+    try {
+      await axiosInstance.put(`/candidates/${id}/status`, { status: "已入职" });
+      message.success("已确认入职");
+      fetchCandidates();
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || error.message || "操作失败";
+      message.error(errorMsg);
+      console.error("确认入职失败:", error);
+    }
+  };
+
+  const handleResigned = async (id) => {
+    try {
+      await axiosInstance.put(`/candidates/${id}/status`, { status: "已离职" });
+      message.success("已标记离职");
+      fetchCandidates();
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || error.message || "操作失败";
+      message.error(errorMsg);
+      console.error("标记离职失败:", error);
+    }
+  };
+
   const handleCloseResume = () => {
     if (resumeFileUrl) {
       URL.revokeObjectURL(resumeFileUrl);
@@ -257,6 +321,13 @@ const Candidates = () => {
   };
 
   const handleAttachmentUpload = async (file, candidateId) => {
+    const CHUNK_SIZE = 5 * 1024 * 1024;
+    const LARGE_FILE_THRESHOLD = 50 * 1024 * 1024;
+    
+    if (file.size > LARGE_FILE_THRESHOLD) {
+      return handleChunkedUpload(file, candidateId, CHUNK_SIZE);
+    }
+    
     try {
       const formData = new FormData();
       formData.append("file", file);
@@ -272,6 +343,82 @@ const Candidates = () => {
     return false;
   };
 
+  const handleChunkedUpload = async (file, candidateId, chunkSize) => {
+    const totalChunks = Math.ceil(file.size / chunkSize);
+    const uploadId = `${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    
+    setUploadingFiles(prev => ({ ...prev, [uploadId]: file.name }));
+    setUploadProgress(prev => ({ ...prev, [uploadId]: 0 }));
+    
+    try {
+      const initFormData = new FormData();
+      initFormData.append("filename", file.name);
+      initFormData.append("file_size", file.size);
+      initFormData.append("total_chunks", totalChunks);
+      
+      const initRes = await axiosInstance.post(
+        `/candidates/${candidateId}/attachments/init-upload`,
+        initFormData
+      );
+      
+      const serverUploadId = initRes.data.upload_id;
+      
+      for (let i = 0; i < totalChunks; i++) {
+        const start = i * chunkSize;
+        const end = Math.min(start + chunkSize, file.size);
+        const chunk = file.slice(start, end);
+        
+        const chunkFormData = new FormData();
+        chunkFormData.append("upload_id", serverUploadId);
+        chunkFormData.append("chunk_index", i);
+        chunkFormData.append("chunk", chunk);
+        
+        await axiosInstance.post(
+          `/candidates/${candidateId}/attachments/upload-chunk`,
+          chunkFormData,
+          {
+            onUploadProgress: (progressEvent) => {
+              const chunkProgress = progressEvent.loaded / progressEvent.total;
+              const overallProgress = ((i + chunkProgress) / totalChunks) * 100;
+              setUploadProgress(prev => ({
+                ...prev,
+                [uploadId]: Math.round(overallProgress)
+              }));
+            }
+          }
+        );
+      }
+      
+      const completeFormData = new FormData();
+      completeFormData.append("upload_id", serverUploadId);
+      
+      await axiosInstance.post(
+        `/candidates/${candidateId}/attachments/complete-upload`,
+        completeFormData
+      );
+      
+      message.success(`${file.name} 上传成功`);
+      fetchAttachments(candidateId);
+      
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || error.message || "上传失败";
+      message.error(`${file.name} 上传失败: ${errorMsg}`);
+    } finally {
+      setUploadingFiles(prev => {
+        const newState = { ...prev };
+        delete newState[uploadId];
+        return newState;
+      });
+      setUploadProgress(prev => {
+        const newState = { ...prev };
+        delete newState[uploadId];
+        return newState;
+      });
+    }
+    
+    return false;
+  };
+
   const handleAttachmentDelete = async (candidateId, index) => {
     try {
       await axiosInstance.delete(`/candidates/${candidateId}/attachments/${index}`);
@@ -284,10 +431,69 @@ const Candidates = () => {
   };
 
   // [ENHANCE-UPLOAD] 视频预览弹窗打开函数
-  const handleVideoPreview = (url, filename) => {
-    setVideoPreviewUrl(url);
-    setVideoPreviewName(filename);
-    setVideoPreviewVisible(true);
+  const handleVideoPreview = async (url, filename) => {
+    try {
+      message.loading({ content: "加载视频中...", key: "videoPreview" });
+      const response = await axiosInstance.get(url, { responseType: 'blob' });
+      const blobUrl = URL.createObjectURL(response.data);
+      setVideoPreviewUrl(blobUrl);
+      setVideoPreviewName(filename);
+      setVideoPreviewVisible(true);
+      message.destroy("videoPreview");
+    } catch (error) {
+      message.error("视频加载失败，请重试");
+      console.error("视频加载失败:", error);
+    }
+  };
+
+  // PDF预览弹窗打开函数
+  const handlePdfPreview = async (url, filename) => {
+    try {
+      message.loading({ content: "加载PDF中...", key: "pdfPreview" });
+      const response = await axiosInstance.get(url, { responseType: 'blob' });
+      const blobUrl = URL.createObjectURL(response.data);
+      setPdfPreviewUrl(blobUrl);
+      setPdfPreviewName(filename);
+      setPdfPreviewVisible(true);
+      message.destroy("pdfPreview");
+    } catch (error) {
+      message.error("PDF加载失败，请重试");
+      console.error("PDF加载失败:", error);
+    }
+  };
+
+  // 加载图片blob
+  const loadImageBlob = async (url, index) => {
+    try {
+      const response = await axiosInstance.get(url, { responseType: 'blob' });
+      const blobUrl = URL.createObjectURL(response.data);
+      setImageBlobUrls(prev => ({ ...prev, [index]: blobUrl }));
+    } catch (error) {
+      console.error("加载图片失败:", error);
+    }
+  };
+
+  // 下载附件
+  const handleAttachmentDownload = async (url, filename) => {
+    try {
+      message.loading({ content: "准备下载...", key: "download" });
+      const response = await axiosInstance.get(url, { responseType: 'blob' });
+      const blob = response.data;
+      const blobUrl = URL.createObjectURL(blob);
+      
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      
+      URL.revokeObjectURL(blobUrl);
+      message.success({ content: "下载成功", key: "download" });
+    } catch (error) {
+      message.error({ content: "下载失败，请重试", key: "download" });
+      console.error("下载失败:", error);
+    }
   };
 
   const isImageFile = (filename) => {
@@ -298,6 +504,11 @@ const Candidates = () => {
   const isVideoFile = (filename) => {
     const ext = filename.toLowerCase().split('.').pop();
     return ['mp4', 'mov'].includes(ext);
+  };
+
+  const isPdfFile = (filename) => {
+    const ext = filename.toLowerCase().split('.').pop();
+    return ext === 'pdf';
   };
 
   const formatFileSize = (bytes) => {
@@ -313,18 +524,34 @@ const Candidates = () => {
     setResumeLoading(true);
     setResumeContent("");
     setResumeFileUrl(null);
+    setResumeFileSize(null);
     try {
-      const [fileResponse, textResponse] = await Promise.all([
-        axiosInstance.get(`/candidates/${record.id}/resume-file`, {
-          responseType: 'blob'
-        }),
-        axiosInstance.get(`/candidates/${record.id}/resume-text`)
-      ]);
-      const fileUrl = URL.createObjectURL(fileResponse.data);
-      setResumeFileUrl(fileUrl);
-      setResumeContent(textResponse.data.text || "简历内容为空");
+      const textPromise = axiosInstance.get(`/candidates/${record.id}/resume-text`)
+        .then(res => {
+          setResumeContent(res.data.text || "简历内容为空");
+        })
+        .catch(err => {
+          console.error("获取简历文本失败:", err);
+          setResumeContent("无法获取简历内容");
+        });
+
+      const filePromise = axiosInstance.get(`/candidates/${record.id}/resume-file`, {
+        responseType: 'blob'
+      })
+        .then(res => {
+          const blob = res.data;
+          const fileUrl = URL.createObjectURL(blob);
+          setResumeFileUrl(fileUrl);
+          setResumeFileSize(blob.size);
+        })
+        .catch(err => {
+          console.error("获取简历文件失败:", err);
+          setResumeFileUrl(null);
+        });
+
+      await Promise.all([textPromise, filePromise]);
     } catch (error) {
-      setResumeContent("无法获取简历内容");
+      console.error("查看简历失败:", error);
     } finally {
       setResumeLoading(false);
     }
@@ -356,6 +583,35 @@ const Candidates = () => {
     }
   };
 
+  const handleScheduleOnboard = async (values) => {
+    if (!onboardCandidate) return;
+    try {
+      const onboardDate = values.onboard_date.format('YYYY-MM-DD');
+      await axiosInstance.put(`/candidates/${onboardCandidate.id}/schedule-onboard`, {
+        onboard_date: onboardDate,
+        hire_notes: values.hire_notes || ""
+      });
+      message.success("入职安排成功");
+      setOnboardModalVisible(false);
+      setOnboardCandidate(null);
+      fetchCandidates();
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || "安排入职失败";
+      message.error(errorMsg);
+    }
+  };
+
+  const handleConfirmOnboard = async (candidateId) => {
+    try {
+      await axiosInstance.put(`/candidates/${candidateId}/confirm-onboard`);
+      message.success("入职确认成功");
+      fetchCandidates();
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || "确认入职失败";
+      message.error(errorMsg);
+    }
+  };
+
   const getStatusColor = (status) => {
     switch (status) {
       case "待筛选": return "#3B82F6";
@@ -369,6 +625,10 @@ const Candidates = () => {
       case "待老板审批": return "#EF4444";
       case "面试通过": return "#10B981";
       case "面试未通过": return "#EF4444";
+      case "待通知入职": return "#0EA5E9";
+      case "待入职": return "#14B8A6";
+      case "已入职": return "#22C55E";
+      case "已离职": return "#6B7280";
       default: return "#9CA3AF";
     }
   };
@@ -392,7 +652,7 @@ const Candidates = () => {
 
   const getJobTitle = (jobId) => {
     if (!jobId) return "未分配";
-    const job = jobs.find((j) => j.id === jobId);
+    const job = jobs.find((j) => String(j.id) === String(jobId));
     return job ? job.title : "未知岗位";
   };
 
@@ -455,6 +715,9 @@ const Candidates = () => {
       key: "status",
       width: 120,
       render: (status, record) => {
+        const hiringStatuses = ["面试通过", "待通知入职", "待入职", "已入职", "已离职"];
+        const canChangeHiringStatus = isHr || isDirector;
+        
         if (isDirector && (status === "待筛选" || status === "通过初筛" || status === "待淘汰")) {
           return (
             <Dropdown
@@ -473,6 +736,36 @@ const Candidates = () => {
             </Dropdown>
           );
         }
+        
+        if (canChangeHiringStatus && hiringStatuses.includes(status)) {
+          const menuItems = [];
+          if (status === "面试通过") {
+            menuItems.push({ key: "notify", label: "待通知入职", icon: <CheckOutlined />, onClick: () => handleNotifyOnboarding(record.id) });
+          }
+          if (status === "待通知入职") {
+            menuItems.push({ key: "confirm", label: "待入职", icon: <CheckOutlined />, onClick: () => handleConfirmOnboarding(record.id) });
+          }
+          if (status === "待入职") {
+            menuItems.push({ key: "onboarded", label: "已入职", icon: <CheckOutlined />, onClick: () => handleOnboarded(record.id) });
+          }
+          if (status === "已入职") {
+            menuItems.push({ key: "resigned", label: "已离职", icon: <CloseOutlined />, onClick: () => handleResigned(record.id) });
+          }
+          
+          if (menuItems.length > 0) {
+            return (
+              <Dropdown
+                menu={{ items: menuItems }}
+                trigger={["click"]}
+              >
+                <Tag style={{ borderRadius: '20px', border: 'none', cursor: 'pointer', padding: '4px 12px', background: `${getStatusColor(status)}15`, color: getStatusColor(status) }}>
+                  {status} <DownOutlined style={{ fontSize: 10 }} />
+                </Tag>
+              </Dropdown>
+            );
+          }
+        }
+        
         return (
           <Tag style={{ borderRadius: '20px', border: 'none', padding: '4px 12px', background: `${getStatusColor(status)}15`, color: getStatusColor(status) }}>
             {status}
@@ -520,13 +813,25 @@ const Candidates = () => {
     ...(isDirector ? [{
       title: "操作",
       key: "action",
-      width: 120,
+      width: 180,
       render: (_, record) => (
         <Space size="small">
           {record.resume_path && (
             <Tooltip title="查看简历详情">
               <Button type="text" icon={<FileTextOutlined style={{ color: '#3B82F6' }} />} size="small" onClick={() => handleViewResume(record)} />
             </Tooltip>
+          )}
+          {record.status === "待通知入职" && (
+            <Tooltip title="安排入职">
+              <Button type="text" icon={<CheckOutlined style={{ color: '#10B981' }} />} size="small" onClick={() => { setOnboardCandidate(record); setOnboardModalVisible(true); }} />
+            </Tooltip>
+          )}
+          {record.status === "待入职" && (
+            <Popconfirm title="确认该候选人已入职？" onConfirm={() => handleConfirmOnboard(record.id)} okText="确定" cancelText="取消">
+              <Tooltip title="确认入职">
+                <Button type="text" icon={<CheckOutlined style={{ color: '#8B5CF6' }} />} size="small" />
+              </Tooltip>
+            </Popconfirm>
           )}
           <Tooltip title={["待HR审批", "待面试官审批", "待老板审批"].includes(record.status) ? "候选人正在审批流程中，请等待审批结束后操作" : "加入人才库"}>
             <Button type="text" icon={<DatabaseOutlined style={{ color: '#8B5CF6' }} />} size="small" disabled={["待HR审批", "待面试官审批", "待老板审批"].includes(record.status)} onClick={() => { setAddToPoolCandidate(record); setAddToPoolModalVisible(true); }} />
@@ -598,6 +903,10 @@ const Candidates = () => {
             <Option value="待老板审批">待老板审批</Option>
             <Option value="面试通过">面试通过</Option>
             <Option value="面试未通过">面试未通过</Option>
+            <Option value="待通知入职">待通知入职</Option>
+            <Option value="待入职">待入职</Option>
+            <Option value="已入职">已入职</Option>
+            <Option value="已离职">已离职</Option>
           </Select>
           <SmartDateRangePicker
             value={dateRange}
@@ -771,18 +1080,40 @@ const Candidates = () => {
                     fetchAttachments(resumeCandidate.id);
                   }
                 }}>
-                  <Tabs.TabPane tab="PDF 原文件" key="pdf">
+                  <Tabs.TabPane tab={
+                    <span>
+                      简历原件
+                      {resumeFileSize && (
+                        <span style={{ marginLeft: 8, fontSize: 12, color: '#999', fontWeight: 'normal' }}>
+                          ({resumeFileSize > 1024 * 1024 
+                            ? `${(resumeFileSize / (1024 * 1024)).toFixed(2)} MB` 
+                            : `${(resumeFileSize / 1024).toFixed(2)} KB`})
+                        </span>
+                      )}
+                    </span>
+                  } key="pdf">
                     {resumeFileUrl ? (
-                      <div style={{ border: '1px solid #d9d9d9', borderRadius: 6, overflow: 'hidden' }}>
+                      <div style={{ border: '1px solid #d9d9d9', borderRadius: 6, overflow: 'hidden', position: 'relative' }}>
                         <iframe
                           src={resumeFileUrl}
                           style={{ width: '100%', height: 'calc(80vh - 120px)', border: 'none' }}
                           title="简历预览"
                         />
+                        <div style={{ position: 'absolute', top: 8, right: 8, zIndex: 10 }}>
+                          <Button
+                            type="primary"
+                            size="small"
+                            icon={<DownloadOutlined />}
+                            href={resumeFileUrl}
+                            download
+                          >
+                            下载
+                          </Button>
+                        </div>
                       </div>
                     ) : (
                       <div style={{ textAlign: 'center', padding: 40, color: '#999' }}>
-                        无法加载 PDF 文件
+                        无法加载简历文件
                       </div>
                     )}
                   </Tabs.TabPane>
@@ -798,7 +1129,7 @@ const Candidates = () => {
                         beforeUpload={(file) => handleAttachmentUpload(file, resumeCandidate?.id)}
                         showUploadList={false}
                         style={{ borderRadius: 12, background: '#F5F7FA', borderStyle: 'dashed', marginBottom: 16 }}
-                        accept=".pdf,.mov,.mp4,.jpg,.jpeg,.png,.gif,.webp"
+                        accept=".pdf,.mov,.mp4,.avi,.mkv,.webm,.wmv,.jpg,.jpeg,.png,.gif,.webp,.zip"
                         maxCount={20}
                       >
                         <p className="ant-upload-drag-icon">
@@ -806,71 +1137,123 @@ const Candidates = () => {
                         </p>
                         <p className="ant-upload-text" style={{ fontSize: 14, color: '#374151' }}>点击或拖拽作品文件到此区域上传</p>
                         <p className="ant-upload-hint">
-                          支持 PDF、MOV、MP4、JPG、PNG、GIF、WebP，单个文件最大 20MB
+                          支持 PDF、MOV、MP4、AVI、MKV、WebM、WMV、JPG、PNG、GIF、WebP、ZIP，单个文件最大 1GB
                         </p>
                       </Dragger>
+
+                      {Object.keys(uploadProgress).length > 0 && (
+                        <div style={{ marginBottom: 16 }}>
+                          {Object.entries(uploadProgress).map(([uploadId, progress]) => (
+                            <div key={uploadId} style={{ marginBottom: 8, padding: '8px 12px', background: '#f5f5f5', borderRadius: 6 }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                                <span style={{ fontSize: 13, fontWeight: 500 }}>{uploadingFiles[uploadId]}</span>
+                                <span style={{ fontSize: 12, color: '#666' }}>{progress}%</span>
+                              </div>
+                              <Progress percent={progress} size="small" status="active" showInfo={false} />
+                            </div>
+                          ))}
+                        </div>
+                      )}
 
                       <Spin spinning={attachmentsLoading}>
                         {attachments.length > 0 && (
                           <div style={{ marginTop: 8 }}>
-                            {attachments.map((attachment, index) => (
-                              <Card
-                                key={attachment.id || index}
-                                size="small"
-                                style={{ marginBottom: 12, display: 'flex', alignItems: 'center' }}
-                                actions={[
-                                  <Button
-                                    key="download"
-                                    type="link"
-                                    size="small"
-                                    icon={<DownloadOutlined />}
-                                    onClick={() => window.open(`/api/candidates/${resumeCandidate.id}/attachments/${index}/file`, '_blank')}
-                                  >
-                                    下载
-                                  </Button>,
-                                  <Popconfirm
-                                    key="delete"
-                                    title="确定删除该附件？"
-                                    onConfirm={() => handleAttachmentDelete(resumeCandidate.id, index)}
-                                    okText="确定"
-                                    cancelText="取消"
-                                  >
-                                    <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-                                      删除
-                                    </Button>
-                                  </Popconfirm>
-                                ]}
-                              >
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1 }}>
-                                  {isImageFile(attachment.filename) ? (
-                                    <Image
-                                      src={`/api/candidates/${resumeCandidate.id}/attachments/${index}/file`}
-                                      width={60}
-                                      height={60}
-                                      style={{ objectFit: 'cover', borderRadius: 4 }}
-                                      fallback="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-                                    />
-                                  ) : isVideoFile(attachment.filename) ? (
-                                    <div
-                                      style={{ width: 60, height: 60, background: '#000', borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                                      onClick={() => handleVideoPreview(`/api/candidates/${resumeCandidate.id}/attachments/${index}/file`, attachment.filename)}
+                            {attachments.map((attachment, index) => {
+                              const attachmentUrl = `/candidates/${resumeCandidate.id}/attachments/${index}/file`;
+                              const isImage = isImageFile(attachment.filename);
+                              const isVideo = isVideoFile(attachment.filename);
+                              const isPdf = isPdfFile(attachment.filename);
+                              
+                              // 加载图片blob（如果还没加载）
+                              if (isImage && !imageBlobUrls[index]) {
+                                loadImageBlob(attachmentUrl, index);
+                              }
+                              
+                              const handlePreview = () => {
+                                if (isVideo) {
+                                  handleVideoPreview(attachmentUrl, attachment.filename);
+                                } else if (isPdf) {
+                                  handlePdfPreview(attachmentUrl, attachment.filename);
+                                }
+                              };
+                              
+                              return (
+                                <Card
+                                  key={attachment.id || index}
+                                  size="small"
+                                  style={{ marginBottom: 12, display: 'flex', alignItems: 'center' }}
+                                  actions={[
+                                    (isImage || isVideo || isPdf) && (
+                                      <Button
+                                        key="preview"
+                                        type="link"
+                                        size="small"
+                                        icon={isImage ? <EyeOutlined /> : isVideo ? <PlayCircleOutlined /> : <FileTextOutlined />}
+                                        onClick={handlePreview}
+                                      >
+                                        预览
+                                      </Button>
+                                    ),
+                                    <Button
+                                      key="download"
+                                      type="link"
+                                      size="small"
+                                      icon={<DownloadOutlined />}
+                                      onClick={() => handleAttachmentDownload(attachmentUrl, attachment.filename)}
                                     >
-                                      <PlayCircleOutlined style={{ fontSize: 24, color: '#fff' }} />
-                                    </div>
-                                  ) : (
-                                    <div style={{ width: 60, height: 60, background: '#f0f0f0', borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                      <PictureOutlined style={{ fontSize: 24, color: '#999' }} />
-                                    </div>
-                                  )}
-                                  <div style={{ flex: 1 }}>
-                                    <div style={{ fontWeight: 500, marginBottom: 4 }}>{attachment.filename}</div>
-                                    <div style={{ fontSize: 12, color: '#999' }}>
-                                      {formatFileSize(attachment.size)} &nbsp;|&nbsp; {dayjs.utc(attachment.uploaded_at).local().format("YYYY-MM-DD HH:mm")}
+                                      下载
+                                    </Button>,
+                                    <Popconfirm
+                                      key="delete"
+                                      title="确定删除该附件？"
+                                      onConfirm={() => handleAttachmentDelete(resumeCandidate.id, index)}
+                                      okText="确定"
+                                      cancelText="取消"
+                                    >
+                                      <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+                                        删除
+                                      </Button>
+                                    </Popconfirm>
+                                  ].filter(Boolean)}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1 }}>
+                                    {isImage ? (
+                                      <Image
+                                        src={imageBlobUrls[index] || attachmentUrl}
+                                        width={60}
+                                        height={60}
+                                        style={{ objectFit: 'cover', borderRadius: 4, cursor: 'pointer' }}
+                                        fallback="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+                                      />
+                                    ) : isVideo ? (
+                                      <div
+                                        style={{ width: 60, height: 60, background: '#000', borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                        onClick={handlePreview}
+                                      >
+                                        <PlayCircleOutlined style={{ fontSize: 24, color: '#fff' }} />
+                                      </div>
+                                    ) : isPdf ? (
+                                      <div
+                                        style={{ width: 60, height: 60, background: '#f0f0f0', borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                        onClick={handlePreview}
+                                      >
+                                        <FileTextOutlined style={{ fontSize: 24, color: '#8B5CF6' }} />
+                                      </div>
+                                    ) : (
+                                      <div style={{ width: 60, height: 60, background: '#f0f0f0', borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                        <PictureOutlined style={{ fontSize: 24, color: '#999' }} />
+                                      </div>
+                                    )}
+                                    <div style={{ flex: 1 }}>
+                                      <div style={{ fontWeight: 500, marginBottom: 4 }}>{attachment.filename}</div>
+                                      <div style={{ fontSize: 12, color: '#999' }}>
+                                        {formatFileSize(attachment.size)} &nbsp;|&nbsp; {dayjs.utc(attachment.uploaded_at).local().format("YYYY-MM-DD HH:mm")}
+                                      </div>
                                     </div>
                                   </div>
-                                </div>
-                              </Card>
-                            ))}
+                                </Card>
+                              );
+                            })}
                           </div>
                         )}
                         {attachments.length === 0 && !attachmentsLoading && (
@@ -907,6 +1290,50 @@ const Candidates = () => {
               </Select>
             </div>
           </div>
+        )}
+      </Modal>
+
+      <Modal
+        title="安排入职"
+        open={onboardModalVisible}
+        onCancel={() => { setOnboardModalVisible(false); setOnboardCandidate(null); }}
+        footer={null}
+      >
+        {onboardCandidate && (
+          <Form
+            onFinish={handleScheduleOnboard}
+            layout="vertical"
+          >
+            <Form.Item>
+              <p>为 <strong>{onboardCandidate.name}</strong> 安排入职时间</p>
+            </Form.Item>
+            
+            <Form.Item
+              label="入职日期"
+              name="onboard_date"
+              rules={[{ required: true, message: "请选择入职日期" }]}
+            >
+              <DatePicker style={{ width: "100%" }} />
+            </Form.Item>
+            
+            <Form.Item
+              label="备注"
+              name="hire_notes"
+            >
+              <Input.TextArea rows={3} placeholder="入职相关备注信息" />
+            </Form.Item>
+            
+            <Form.Item style={{ marginBottom: 0 }}>
+              <Space style={{ width: '100%', justifyContent: 'flex-end' }}>
+                <Button onClick={() => { setOnboardModalVisible(false); setOnboardCandidate(null); }}>
+                  取消
+                </Button>
+                <Button type="primary" htmlType="submit">
+                  确认安排
+                </Button>
+              </Space>
+            </Form.Item>
+          </Form>
         )}
       </Modal>
 
@@ -1051,13 +1478,16 @@ const Candidates = () => {
         title={videoPreviewName || "视频预览"}
         open={videoPreviewVisible}
         onCancel={() => {
+          if (videoPreviewUrl) {
+            URL.revokeObjectURL(videoPreviewUrl);
+          }
           setVideoPreviewVisible(false);
           setVideoPreviewUrl("");
           setVideoPreviewName("");
         }}
         footer={null}
         width={900}
-        destroyOnClose
+        destroyOnHidden
       >
         {videoPreviewUrl && (
           <video
@@ -1068,6 +1498,33 @@ const Candidates = () => {
           >
             您的浏览器不支持视频播放
           </video>
+        )}
+      </Modal>
+
+      {/* PDF预览弹窗 */}
+      <Modal
+        title={pdfPreviewName || "PDF预览"}
+        open={pdfPreviewVisible}
+        onCancel={() => {
+          if (pdfPreviewUrl) {
+            URL.revokeObjectURL(pdfPreviewUrl);
+          }
+          setPdfPreviewVisible(false);
+          setPdfPreviewUrl("");
+          setPdfPreviewName("");
+        }}
+        footer={null}
+        width={900}
+        destroyOnHidden
+      >
+        {pdfPreviewUrl && (
+          <div style={{ border: '1px solid #d9d9d9', borderRadius: 6, overflow: 'hidden' }}>
+            <iframe
+              src={pdfPreviewUrl}
+              style={{ width: '100%', height: '70vh', border: 'none' }}
+              title="PDF预览"
+            />
+          </div>
         )}
       </Modal>
     </div>

@@ -1,18 +1,30 @@
 from fastapi import Request, HTTPException
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from app.services.auth_service import AuthService
+import logging
 
-security = HTTPBearer()
+logger = logging.getLogger(__name__)
+
+security = HTTPBearer(auto_error=False)
 
 auth_service = AuthService()
 
 async def get_current_user(request: Request):
     """获取当前用户"""
     credentials: HTTPAuthorizationCredentials = await security(request)
+    
+    if not credentials:
+        logger.error("No Authorization header provided")
+        raise HTTPException(status_code=401, detail="未提供认证信息，请登录")
+    
     token = credentials.credentials
+    if not token:
+        logger.error("No token in Authorization header")
+        raise HTTPException(status_code=401, detail="认证令牌无效")
     
     verification = auth_service.verify_token(token)
     if not verification["valid"]:
+        logger.error(f"Token verification failed: {verification.get('error', 'unknown')}")
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     
     return verification["payload"]

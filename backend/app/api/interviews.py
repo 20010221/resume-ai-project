@@ -1,16 +1,14 @@
 from fastapi import APIRouter, HTTPException, Depends
-from app.models.interview import Interview, _build_response_with_job_data
+from app.models.interview import Interview
 from app.models.candidate import Candidate
 from app.models.job import Job
-from app.schemas.interview import InterviewCreate, InterviewUpdate, InterviewResponse, InterviewApprovalCreate
-from app.database import supabase
+from app.schemas.interview import InterviewCreate, InterviewUpdate, InterviewResponse, InterviewApprovalCreate, WithdrawRequest
 from app.websocket_manager import manager
-from app.middleware.auth_middleware import require_role, require_access, can_view_compensation
+from app.middleware.auth_middleware import require_role, require_access
 from app.services.webhook_service import webhook_service
 from app.services.feishu_card_service import feishu_card_service
 from datetime import datetime
 import logging
-import copy
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -27,78 +25,9 @@ def get_interview_status_by_time(interview_date):
         return "已安排面试"
 
 
-def _filter_compensation_fields(interview_response: dict, user_role: str, interview_id: int = None) -> dict:
-    """根据用户角色过滤待遇信息"""
-    can_view = can_view_compensation(user_role)
-    interview_id_str = f" interview_id={interview_id}" if interview_id else ""
-    logger.info(f"用户角色 {user_role}{interview_id_str} 访问面试，待遇信息{'已' if can_view else '未'}返回")
-    
-    if can_view:
-        return interview_response
-    
-    filtered = copy.deepcopy(interview_response)
-    if isinstance(filtered, dict):
-        filtered.pop("salary_range", None)
-    
-    return filtered
-
-
-@router.get("/")
-async def get_interviews(
-    confirmation_status: str = None,
-    interview_format: str = None,
-    interview_type: str = None,
-    interview_status: str = None,
-    reminder_enabled: bool = None,
-    page: int = None,
-    page_size: int = None,
-    current_user=Depends(require_access(["director", "hr", "boss"]))
-):
-    user_role = current_user.get("role", "")
-    include_salary = can_view_compensation(user_role)
-    result = Interview.get_all(page=page, page_size=page_size)
-    interviews = result["items"] if isinstance(result, dict) else result
-    
-    filtered_interviews = []
-    for interview in interviews:
-        interview_dict = interview.model_dump() if hasattr(interview, 'model_dump') else interview.dict()
-        
-        if confirmation_status and interview_dict.get("confirmation_status") != confirmation_status:
-            continue
-        if interview_format and interview_dict.get("interview_format") != interview_format:
-            continue
-        if interview_type and interview_dict.get("interview_type") != interview_type:
-            continue
-        if interview_status and interview_dict.get("interview_status") != interview_status:
-            continue
-        if reminder_enabled is not None and interview_dict.get("reminder_enabled") != reminder_enabled:
-            continue
-        
-        if include_salary:
-            candidate_id = interview_dict.get("candidate_id")
-            if candidate_id:
-                try:
-                    candidate_resp = supabase.table("candidates").select("job_id").eq("id", candidate_id).execute()
-                    if candidate_resp.data:
-                        job_id = candidate_resp.data[0].get("job_id")
-                        if job_id:
-                            job_resp = supabase.table("jobs").select("salary_range").eq("id", job_id).execute()
-                            if job_resp.data:
-                                interview_dict["salary_range"] = job_resp.data[0].get("salary_range")
-                except Exception as e:
-                    logger.warning(f"获取岗位待遇信息失败: {e}")
-        
-        filtered_dict = _filter_compensation_fields(interview_dict, user_role)
-        filtered_interviews.append(InterviewResponse(**filtered_dict))
-    
-    if isinstance(result, dict):
-        return {
-            "items": filtered_interviews,
-            "total": result["total"],
-            "page": result["page"],
-            "page_size": result["page_size"]
-        }
-    return filtered_interviews
+@router.get("/", response_model=list[InterviewResponse])
+async def get_interviews(current_user=Depends(require_access(["director", "hr", "boss"]))):
+    return Interview.get_all()
 
 
 @router.get("/pending-approvals", response_model=list[InterviewResponse])
@@ -112,49 +41,15 @@ async def get_pending_approvals(current_user=Depends(require_access(["hr", "dire
         status = "pending_hr"
     else:
         return []
-    
-    interviews = Interview.get_by_approval_status(status)
-    filtered_interviews = []
-    for interview in interviews:
-        interview_dict = interview.model_dump() if hasattr(interview, 'model_dump') else interview.dict()
-        filtered_dict = _filter_compensation_fields(interview_dict, role)
-        filtered_interviews.append(InterviewResponse(**filtered_dict))
-    
-    return filtered_interviews
-
-
-def _enrich_interview_with_compensation(interview_id: int, user_role: str) -> dict:
-    """获取面试详情并关联待遇信息（如果需要）"""
-    interview = Interview.get_by_id(interview_id)
-    if not interview:
-        return None
-    
-    interview_dict = interview.model_dump() if hasattr(interview, 'model_dump') else interview.dict()
-    
-    if can_view_compensation(user_role):
-        candidate_id = interview_dict.get("candidate_id")
-        if candidate_id:
-            try:
-                candidate_resp = supabase.table("candidates").select("job_id").eq("id", candidate_id).execute()
-                if candidate_resp.data:
-                    job_id = candidate_resp.data[0].get("job_id")
-                    if job_id:
-                        job_resp = supabase.table("jobs").select("salary_range").eq("id", job_id).execute()
-                        if job_resp.data:
-                            interview_dict["salary_range"] = job_resp.data[0].get("salary_range")
-            except Exception as e:
-                logger.warning(f"获取岗位待遇信息失败 interview_id={interview_id}: {e}")
-    
-    return _filter_compensation_fields(interview_dict, user_role, interview_id)
+    return Interview.get_by_approval_status(status)
 
 
 @router.get("/{interview_id}", response_model=InterviewResponse)
 async def get_interview(interview_id: int, current_user=Depends(require_access(["director", "hr", "boss"]))):
-    user_role = current_user.get("role", "")
-    interview_dict = _enrich_interview_with_compensation(interview_id, user_role)
-    if not interview_dict:
+    interview = Interview.get_by_id(interview_id)
+    if not interview:
         raise HTTPException(status_code=404, detail="面试不存在")
-    return interview_dict
+    return interview
 
 
 @router.post("/", response_model=InterviewResponse)
@@ -163,40 +58,20 @@ async def create_interview(interview: InterviewCreate, current_user=Depends(requ
     if not candidate:
         raise HTTPException(status_code=404, detail="候选人不存在")
 
-    if candidate.status in ["待淘汰", "面试通过", "面试未通过", "待HR审批", "待面试官审批", "待老板审批"]:
+    if candidate.status in ["待淘汰", "面试通过", "面试未通过"]:
         raise HTTPException(status_code=400, detail=f"该候选人状态为'{candidate.status}'，不允许安排面试")
-
-    if candidate.job_id:
-        job = Job.get_by_id(candidate.job_id)
-        if job:
-            interview_type = interview.interview_type or "初试"
-            if job.interview_rounds == "only_initial" and interview_type == "复试":
-                raise HTTPException(status_code=400, detail="该岗位仅需要初试，不需要安排复试")
-            if job.interview_rounds == "initial_and_retest" and interview_type == "复试":
-                candidate_interviews = Interview.get_by_candidate_id(interview.candidate_id)
-                has_passed_initial = any(
-                    i.approval_status == "approved" and i.interview_type == "初试"
-                    for i in candidate_interviews
-                )
-                if not has_passed_initial:
-                    raise HTTPException(status_code=400, detail="初试未通过，不能安排复试")
 
     existing = Interview.get_by_candidate_id(interview.candidate_id)
     old_interviewer = None
-    interviewer_display = interview.interviewers[0] if interview.interviewers else interview.interviewer
 
     if existing:
         pending = [e for e in existing if not e.result]
-        same_type_pending = [e for e in pending if e.interview_type == (interview.interview_type or "初试")]
-        if same_type_pending:
-            old_interviewer = same_type_pending[0].interviewer
+        if pending:
+            old_interviewer = pending[0].interviewer
             update_data = InterviewUpdate(
-                interviewers=interview.interviewers if interview.interviewers else None,
-                interviewer=interview.interviewer if not interview.interviewers else None,
+                interviewer=interview.interviewer or None,
                 interview_date=interview.interview_date or None,
                 interview_type=interview.interview_type or None,
-                interview_format=interview.interview_format or None,
-                meeting_link=interview.meeting_link or None,
             )
             if interview.hr_name:
                 update_data.hr_name = interview.hr_name
@@ -204,19 +79,19 @@ async def create_interview(interview: InterviewCreate, current_user=Depends(requ
                 hr_name = current_user.get("display_name") or current_user.get("username", "HR")
                 if hr_name:
                     update_data.hr_name = hr_name
-            updated = Interview.update(same_type_pending[0].id, update_data)
-            if interviewer_display:
+            updated = Interview.update(pending[0].id, update_data)
+            if interview.interviewer:
                 status = get_interview_status_by_time(interview.interview_date)
                 Candidate.update_status(interview.candidate_id, status)
-            await manager.broadcast("interview_updated", {"id": same_type_pending[0].id, "candidate_id": interview.candidate_id})
+            await manager.broadcast("interview_updated", {"id": pending[0].id, "candidate_id": interview.candidate_id})
 
-            if interviewer_display and interviewer_display != old_interviewer:
+            if interview.interviewer and interview.interviewer != old_interviewer:
                 job = Job.get_by_id(candidate.job_id) if candidate.job_id else None
                 await webhook_service.notify_interview_change(
                     candidate_name=candidate.name,
                     job_title=job.title if job else None,
                     old_interviewer=old_interviewer,
-                    new_interviewer=interviewer_display,
+                    new_interviewer=interview.interviewer,
                     interview_date=interview.interview_date,
                     interview_type=interview.interview_type,
                     operator=current_user.get("username", "系统")
@@ -230,18 +105,18 @@ async def create_interview(interview: InterviewCreate, current_user=Depends(requ
         if hr_name:
             Interview.update(result.id, InterviewUpdate(hr_name=hr_name))
             result = Interview.get_by_id(result.id)
-    if interviewer_display:
+    if interview.interviewer:
         status = get_interview_status_by_time(interview.interview_date)
         Candidate.update_status(interview.candidate_id, status)
     await manager.broadcast("interview_created", {"id": result.id, "candidate_id": interview.candidate_id})
 
-    if interviewer_display and interview.interview_date:
+    if interview.interviewer and interview.interview_date:
         job = Job.get_by_id(candidate.job_id) if candidate.job_id else None
         await webhook_service.notify_interview_change(
             candidate_name=candidate.name,
             job_title=job.title if job else None,
             old_interviewer=None,
-            new_interviewer=interviewer_display,
+            new_interviewer=interview.interviewer,
             interview_date=interview.interview_date,
             interview_type=interview.interview_type,
             operator=current_user.get("username", "系统")
@@ -251,7 +126,7 @@ async def create_interview(interview: InterviewCreate, current_user=Depends(requ
             await feishu_card_service.send_interview_scheduled_notification(
                 candidate=candidate,
                 job=job,
-                interviewer_name=interviewer_display,
+                interviewer_name=interview.interviewer,
                 interview_date=interview.interview_date,
                 interview_type=interview.interview_type
             )
@@ -263,9 +138,6 @@ async def create_interview(interview: InterviewCreate, current_user=Depends(requ
 
 @router.put("/{interview_id}", response_model=InterviewResponse)
 async def update_interview(interview_id: int, interview: InterviewUpdate, current_user=Depends(require_access(["hr", "director", "boss"]))):
-    logger.info(f"[调试] 更新面试请求 - ID: {interview_id}, 用户: {current_user.get('username')}")
-    logger.info(f"[调试] 更新字段: {interview.model_dump(exclude_unset=True)}")
-    
     old_interview = Interview.get_by_id(interview_id)
     if not old_interview:
         raise HTTPException(status_code=404, detail="面试不存在")
@@ -277,46 +149,41 @@ async def update_interview(interview_id: int, interview: InterviewUpdate, curren
     updated_interview = Interview.update(interview_id, interview)
     if not updated_interview:
         raise HTTPException(status_code=404, detail="面试不存在")
-    
-    logger.info(f"[调试] 更新后的面试状态: {updated_interview.interview_status}")
-
-    if interview.confirmation_status == "已取消" and old_interview.confirmation_status != "已取消":
-        restore_data = {
-            "confirmation_status": "待确认",
-            "approval_status": None,
-            "result": None,
-            "cancel_reason": None,
-            "hr_approved_by": None,
-            "hr_approved_at": None,
-            "hr_approval_comment": None,
-            "interviewer_approved_by": None,
-            "interviewer_approved_at": None,
-            "interviewer_approval_comment": None,
-            "boss_approved_by": None,
-            "boss_approved_at": None,
-            "boss_approval_comment": None,
-            "onboarding_date": None,
-        }
-        cancel_response = supabase.table("interviews").update(restore_data).eq("id", interview_id).execute()
-        if cancel_response.data:
-            updated_interview = Interview._row_to_response(cancel_response.data[0])
-        else:
-            updated_interview = Interview.get_by_id(interview_id)
-
-        Candidate.update_status(updated_interview.candidate_id, "通过初筛")
 
     if interview.result:
         candidate = Candidate.get_by_id(updated_interview.candidate_id)
+        job = Job.get_by_id(candidate.job_id) if candidate and candidate.job_id else None
+        needs_retest = job.interview_rounds == "initial_and_retest" if job else False
+        is_initial = updated_interview.interview_round == "初试" if updated_interview.interview_round else True
+
         if interview.result == "面试未通过":
             Candidate.update_status(updated_interview.candidate_id, "面试未通过")
             approval_update = InterviewUpdate(approval_status="rejected")
             Interview.update(interview_id, approval_update)
             updated_interview = Interview.get_by_id(interview_id)
-        elif interview.result in ("面试通过", "待定"):
-            Candidate.update_status(updated_interview.candidate_id, "待HR审批")
-            approval_update = InterviewUpdate(approval_status="pending_hr")
-            Interview.update(interview_id, approval_update)
-            updated_interview = Interview.get_by_id(interview_id)
+        elif interview.result == "面试通过":
+            if needs_retest and is_initial:
+                Candidate.update_status(updated_interview.candidate_id, "待复试")
+                approval_update = InterviewUpdate(retest_status="待复试", approval_status="approved")
+                Interview.update(interview_id, approval_update)
+                updated_interview = Interview.get_by_id(interview_id)
+                logger.info(f"初试通过且需要复试，候选人状态更新为待复试: candidate_id={candidate.id}, interview_id={interview_id}")
+            else:
+                Candidate.update_status(updated_interview.candidate_id, "待HR审批")
+                approval_update = InterviewUpdate(approval_status="pending_hr", retest_status="已复试" if not is_initial else None)
+                Interview.update(interview_id, approval_update)
+                updated_interview = Interview.get_by_id(interview_id)
+        elif interview.result == "待定":
+            if needs_retest and is_initial:
+                Candidate.update_status(updated_interview.candidate_id, "待复试")
+                approval_update = InterviewUpdate(retest_status="待复试", approval_status="approved")
+                Interview.update(interview_id, approval_update)
+                updated_interview = Interview.get_by_id(interview_id)
+            else:
+                Candidate.update_status(updated_interview.candidate_id, "待HR审批")
+                approval_update = InterviewUpdate(approval_status="pending_hr")
+                Interview.update(interview_id, approval_update)
+                updated_interview = Interview.get_by_id(interview_id)
     elif interview.interview_date is not None:
         status = get_interview_status_by_time(interview.interview_date)
         logger.info(f"[调试] 面试时间调整: interview_date={interview.interview_date}, status={status}")
@@ -420,22 +287,19 @@ async def hr_approve(interview_id: int, approval: InterviewApprovalCreate, curre
     if approval.action not in ("approve", "reject"):
         raise HTTPException(status_code=400, detail="审批操作无效，请使用approve或reject")
 
-    new_status = "pending_interviewer" if approval.action == "approve" else "rejected"
-    check = supabase.table("interviews").update({"approval_status": new_status}).eq("id", interview_id).eq("approval_status", "pending_hr").execute()
-    if not check.data:
-        raise HTTPException(status_code=409, detail="该审批已被其他用户处理，请刷新页面")
-
     now = datetime.now().isoformat()
     display_name = interview.hr_name or current_user.get("display_name") or current_user.get("username", "HR")
-    
+
     logger.info(f"[调试] HR审批 - 使用姓名: {display_name}, 面试记录HR: {interview.hr_name}")
 
     if approval.action == "approve":
+        if not approval.hr_comment:
+            raise HTTPException(status_code=400, detail="面试待遇情况为必填项")
         update_data = InterviewUpdate(
             approval_status="pending_interviewer",
             hr_approved_by=display_name,
             hr_approved_at=now,
-            hr_approval_comment=approval.comment or ""
+            hr_approval_comment=approval.hr_comment
         )
         Interview.update(interview_id, update_data)
         Candidate.update_status(interview.candidate_id, "待面试官审批")
@@ -451,7 +315,7 @@ async def hr_approve(interview_id: int, approval: InterviewApprovalCreate, curre
                 interview_result=interview.result or "待定",
                 feedback=interview.feedback or "",
                 hr_approver=display_name,
-                hr_comment=approval.comment or ""
+                hr_comment=approval.hr_comment or ""
             )
         except Exception as e:
             logger.error(f"[调试] 发送面试官审批通知失败: {e}", exc_info=True)
@@ -463,20 +327,22 @@ async def hr_approve(interview_id: int, approval: InterviewApprovalCreate, curre
                 candidate=candidate,
                 job=job,
                 hr_approver=display_name,
-                hr_comment=approval.comment or ""
+                hr_comment=approval.hr_comment or ""
             )
         except Exception as e:
             logger.warning(f"发送面试官审批卡片通知失败: {e}")
     else:
+        if not approval.hr_comment:
+            raise HTTPException(status_code=400, detail="面试待遇情况为必填项")
         update_data = InterviewUpdate(
             approval_status="rejected",
             result="面试未通过",
             hr_approved_by=display_name,
             hr_approved_at=now,
-            hr_approval_comment=approval.comment or ""
+            hr_approval_comment=approval.hr_comment
         )
         Interview.update(interview_id, update_data)
-        Candidate.update_status(interview.candidate_id, "面试未通过")
+        Candidate.update_status(interview.candidate_id, "已面试")
 
     candidate = Candidate.get_by_id(interview.candidate_id)
     job = Job.get_by_id(candidate.job_id) if candidate and candidate.job_id else None
@@ -488,7 +354,7 @@ async def hr_approve(interview_id: int, approval: InterviewApprovalCreate, curre
             approval_level="HR审批",
             action=approval.action,
             approver=display_name,
-            comment=approval.comment
+            comment=approval.hr_comment
         )
     except Exception as e:
         pass
@@ -509,64 +375,80 @@ async def interviewer_approve(interview_id: int, approval: InterviewApprovalCrea
     if approval.action not in ("approve", "reject"):
         raise HTTPException(status_code=400, detail="审批操作无效，请使用approve或reject")
 
-    new_status = "pending_boss" if approval.action == "approve" else "rejected"
-    check = supabase.table("interviews").update({"approval_status": new_status}).eq("id", interview_id).eq("approval_status", "pending_interviewer").execute()
-    if not check.data:
-        raise HTTPException(status_code=409, detail="该审批已被其他用户处理，请刷新页面")
-
     now = datetime.now().isoformat()
     display_name = interview.interviewer or current_user.get("display_name") or current_user.get("username", "面试官")
 
     if approval.action == "approve":
-        update_data = InterviewUpdate(
-            approval_status="pending_boss",
-            interviewer_approved_by=display_name,
-            interviewer_approved_at=now,
-            interviewer_approval_comment=approval.comment or ""
-        )
-        Interview.update(interview_id, update_data)
-        Candidate.update_status(interview.candidate_id, "待老板审批")
+        if not approval.interviewer_comment:
+            raise HTTPException(status_code=400, detail="面试官感受为必填项")
 
         candidate = Candidate.get_by_id(interview.candidate_id)
         job = Job.get_by_id(candidate.job_id) if candidate and candidate.job_id else None
+        needs_retest = job.interview_rounds == "initial_and_retest" if job else False
+        is_initial = interview.interview_round == "初试" if interview.interview_round else True
 
-        try:
-            await webhook_service.notify_boss_approval_required(
-                candidate_name=candidate.name if candidate else "未知",
-                job_title=job.title if job else None,
-                interviewer=interview.interviewer,
-                interview_result=interview.result or "待定",
-                feedback=interview.feedback or "",
-                hr_approver=interview.hr_approved_by or "未知",
-                hr_comment=interview.hr_approval_comment or "",
-                interviewer_approver=display_name,
-                interviewer_comment=approval.comment or ""
+        if needs_retest and is_initial:
+            update_data = InterviewUpdate(
+                approval_status="approved",
+                interviewer_approved_by=display_name,
+                interviewer_approved_at=now,
+                interviewer_approval_comment=approval.interviewer_comment,
+                retest_status="待复试"
             )
-        except Exception as e:
-            pass
+            Interview.update(interview_id, update_data)
+            Candidate.update_status(interview.candidate_id, "待复试")
+        else:
+            update_data = InterviewUpdate(
+                approval_status="pending_boss",
+                interviewer_approved_by=display_name,
+                interviewer_approved_at=now,
+                interviewer_approval_comment=approval.interviewer_comment
+            )
+            Interview.update(interview_id, update_data)
+            Candidate.update_status(interview.candidate_id, "待老板审批")
 
-        try:
-            await feishu_card_service.send_boss_approval_notification(
-                interview=interview,
-                candidate=candidate,
-                job=job,
-                hr_approver=interview.hr_approved_by or "未知",
-                hr_comment=interview.hr_approval_comment or "",
-                interviewer_approver=display_name,
-                interviewer_comment=approval.comment or ""
-            )
-        except Exception as e:
-            logger.warning(f"发送老板审批卡片通知失败: {e}")
+            candidate = Candidate.get_by_id(interview.candidate_id)
+            job = Job.get_by_id(candidate.job_id) if candidate and candidate.job_id else None
+
+            try:
+                await webhook_service.notify_boss_approval_required(
+                    candidate_name=candidate.name if candidate else "未知",
+                    job_title=job.title if job else None,
+                    interviewer=interview.interviewer,
+                    interview_result=interview.result or "待定",
+                    feedback=interview.feedback or "",
+                    hr_approver=interview.hr_approved_by or "未知",
+                    hr_comment=interview.hr_approval_comment or "",
+                    interviewer_approver=display_name,
+                    interviewer_comment=approval.interviewer_comment or ""
+                )
+            except Exception as e:
+                pass
+
+            try:
+                await feishu_card_service.send_boss_approval_notification(
+                    interview=interview,
+                    candidate=candidate,
+                    job=job,
+                    hr_approver=interview.hr_approved_by or "未知",
+                    hr_comment=interview.hr_approval_comment or "",
+                    interviewer_approver=display_name,
+                    interviewer_comment=approval.interviewer_comment or ""
+                )
+            except Exception as e:
+                logger.warning(f"发送老板审批卡片通知失败: {e}")
     else:
+        if not approval.interviewer_comment:
+            raise HTTPException(status_code=400, detail="面试官感受为必填项")
         update_data = InterviewUpdate(
             approval_status="rejected",
             result="面试未通过",
             interviewer_approved_by=display_name,
             interviewer_approved_at=now,
-            interviewer_approval_comment=approval.comment or ""
+            interviewer_approval_comment=approval.interviewer_comment
         )
         Interview.update(interview_id, update_data)
-        Candidate.update_status(interview.candidate_id, "面试未通过")
+        Candidate.update_status(interview.candidate_id, "已面试")
 
     candidate = Candidate.get_by_id(interview.candidate_id)
     job = Job.get_by_id(candidate.job_id) if candidate and candidate.job_id else None
@@ -578,7 +460,7 @@ async def interviewer_approve(interview_id: int, approval: InterviewApprovalCrea
             approval_level="面试官审批",
             action=approval.action,
             approver=display_name,
-            comment=approval.comment
+            comment=approval.interviewer_comment
         )
     except Exception as e:
         pass
@@ -598,11 +480,6 @@ async def boss_approve(interview_id: int, approval: InterviewApprovalCreate, cur
 
     if approval.action not in ("approve", "reject"):
         raise HTTPException(status_code=400, detail="审批操作无效，请使用approve或reject")
-
-    new_status = "approved" if approval.action == "approve" else "rejected"
-    check = supabase.table("interviews").update({"approval_status": new_status}).eq("id", interview_id).eq("approval_status", "pending_boss").execute()
-    if not check.data:
-        raise HTTPException(status_code=409, detail="该审批已被其他用户处理，请刷新页面")
 
     now = datetime.now().isoformat()
     display_name = current_user.get("display_name") or current_user.get("username", "老板")
@@ -647,38 +524,64 @@ async def boss_approve(interview_id: int, approval: InterviewApprovalCreate, cur
     return Interview.get_by_id(interview_id)
 
 
-@router.put("/{interview_id}/withdraw", response_model=InterviewResponse)
-async def withdraw_interview(interview_id: int, current_user=Depends(require_access(["hr", "boss"]))):
+@router.put("/{interview_id}/withdraw")
+async def withdraw_interview(
+    interview_id: int,
+    withdraw_data: WithdrawRequest,
+    current_user=Depends(require_access(["hr", "director", "boss"]))
+):
+    """撤回面试申请"""
     interview = Interview.get_by_id(interview_id)
     if not interview:
         raise HTTPException(status_code=404, detail="面试不存在")
 
-    restore_data = {
-        "confirmation_status": "待确认",
-        "approval_status": None,
-        "result": None,
-        "cancel_reason": None,
-        "hr_approved_by": None,
-        "hr_approved_at": None,
-        "hr_approval_comment": None,
-        "interviewer_approved_by": None,
-        "interviewer_approved_at": None,
-        "interviewer_approval_comment": None,
-        "boss_approved_by": None,
-        "boss_approved_at": None,
-        "boss_approval_comment": None,
-        "onboarding_date": None,
-    }
-    response = supabase.table("interviews").update(restore_data).eq("id", interview_id).execute()
-    if response.data:
-        updated_interview = Interview._row_to_response(response.data[0])
-    else:
-        updated_interview = Interview.get_by_id(interview_id)
+    if interview.approval_status == "approved":
+        raise HTTPException(status_code=400, detail="该面试已审批通过，无法撤回")
 
-    Candidate.update_status(updated_interview.candidate_id, "通过初筛")
+    update_data = InterviewUpdate(
+        result=None,
+        approval_status=None,
+        retest_status=None,
+        interview_round="初试",
+        interview_type="初试",
+        hr_approved_by=None,
+        hr_approved_at=None,
+        hr_approval_comment=None,
+        interviewer_approved_by=None,
+        interviewer_approved_at=None,
+        interviewer_approval_comment=None,
+        boss_approved_by=None,
+        boss_approved_at=None,
+        boss_approval_comment=None,
+        status_note=withdraw_data.cancel_reason or "面试已撤回"
+    )
+    Interview.update(interview_id, update_data)
 
-    await manager.broadcast("interview_updated", {"id": interview_id, "candidate_id": updated_interview.candidate_id})
-    return updated_interview
+    Candidate.update_status(interview.candidate_id, "待安排面试")
+
+    candidate = Candidate.get_by_id(interview.candidate_id)
+    job = Job.get_by_id(candidate.job_id) if candidate and candidate.job_id else None
+
+    try:
+        await webhook_service.notify_approval_result(
+            candidate_name=candidate.name if candidate else "未知",
+            job_title=job.title if job else None,
+            approval_level="面试撤回",
+            action="withdraw",
+            approver=current_user.get("display_name") or current_user.get("username", "系统"),
+            comment=withdraw_data.cancel_reason
+        )
+    except Exception as e:
+        logger.warning(f"发送面试撤回通知失败: {e}")
+
+    await manager.broadcast("interview_updated", {
+        "id": interview_id,
+        "candidate_id": interview.candidate_id,
+        "action": "withdraw"
+    })
+
+    logger.info(f"面试 {interview_id} 已撤回，候选人状态重置为'待安排面试'")
+    return {"message": "面试已撤回", "interview_id": interview_id}
 
 
 @router.delete("/{interview_id}")
@@ -687,7 +590,7 @@ async def delete_interview(interview_id: int, current_user=Depends(require_acces
     if not interview:
         raise HTTPException(status_code=404, detail="面试不存在")
 
-    if interview.confirmation_status != "已取消" and interview.approval_status and interview.approval_status not in ("approved", "rejected", None):
+    if interview.approval_status and interview.approval_status not in ("approved", "rejected", None):
         raise HTTPException(status_code=400, detail="该面试正在审批流程中，不能删除")
 
     success = Interview.delete(interview_id)
@@ -695,3 +598,55 @@ async def delete_interview(interview_id: int, current_user=Depends(require_acces
         raise HTTPException(status_code=404, detail="面试不存在")
     await manager.broadcast("interview_deleted", {"id": interview_id})
     return {"message": "面试删除成功"}
+
+
+@router.post("/{interview_id}/schedule-retest")
+async def schedule_retest(
+    interview_id: int,
+    retest_data: InterviewCreate,
+    current_user=Depends(require_access(["hr", "director"]))
+):
+    """
+    安排复试
+    1. 更新原面试记录的 retest_status 为"已复试"
+    2. 创建新的面试记录（interview_round="复试"）
+    3. 候选人状态更新为"已安排面试"
+    """
+    original_interview = Interview.get_by_id(interview_id)
+    if not original_interview:
+        raise HTTPException(status_code=404, detail="原面试记录不存在")
+
+    if original_interview.retest_status and original_interview.retest_status != "待复试":
+        raise HTTPException(status_code=400, detail="该面试不是待复试状态，无法安排复试")
+
+    candidate = Candidate.get_by_id(original_interview.candidate_id)
+    if not candidate:
+        raise HTTPException(status_code=404, detail="候选人不存在")
+
+    Interview.update(interview_id, InterviewUpdate(retest_status="已复试", approval_status="approved"))
+
+    retest_interview = InterviewCreate(
+        candidate_id=original_interview.candidate_id,
+        hr_name=retest_data.hr_name or original_interview.hr_name,
+        interviewer=retest_data.interviewer,
+        interview_date=retest_data.interview_date,
+        interview_type="复试",
+        interview_format=retest_data.interview_format or "线下",
+        interview_round="复试",
+        interview_status="待安排",
+        confirmation_status="待确认"
+    )
+    new_interview = Interview.create(retest_interview)
+
+    Candidate.update_status(candidate.id, "已安排面试")
+
+    logger.info(f"安排复试成功: 原面试ID={interview_id}, 新面试ID={new_interview.id}, 候选人ID={candidate.id}, 操作人={current_user.get('email')}")
+
+    await manager.broadcast("interview_created", {"id": new_interview.id, "candidate_id": candidate.id})
+    await manager.broadcast("candidate_updated", {"id": candidate.id, "status": "已安排面试"})
+
+    return {
+        "message": "复试安排成功",
+        "original_interview_id": interview_id,
+        "retest_interview": new_interview
+    }

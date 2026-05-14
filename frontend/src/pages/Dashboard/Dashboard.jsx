@@ -83,6 +83,10 @@ const Dashboard = () => {
       case '待老板审批': return '#EF4444'
       case '面试通过': return '#10B981'
       case '面试未通过': return '#EF4444'
+      case '待通知入职': return '#0EA5E9'
+      case '待入职': return '#14B8A6'
+      case '已入职': return '#22C55E'
+      case '已离职': return '#6B7280'
       default: return '#9CA3AF'
     }
   }

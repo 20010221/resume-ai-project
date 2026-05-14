@@ -11,6 +11,8 @@ class AISettings(BaseModel):
 class SystemSettings(BaseModel):
     refresh_interval: int = Field(default=30, description="自动刷新间隔（秒）")
     notification_enabled: bool = Field(default=True, description="是否启用通知")
+    interview_schedule_reminder_minutes: int = Field(default=60, description="面试安排提醒时间（分钟）")
+    interview_reminder_hours: int = Field(default=1, description="面试提醒提前时间（小时）")
 
 
 class ScoringDimension(BaseModel):

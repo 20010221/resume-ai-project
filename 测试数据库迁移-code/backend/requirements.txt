@@ -1,0 +1,44 @@
+# Web Framework
+fastapi
+uvicorn[standard]
+
+# Database
+sqlalchemy[asyncio]
+asyncpg
+alembic
+
+# Object Storage
+minio
+
+# HTTP Client
+httpx
+
+# File Processing
+python-multipart
+PyPDF2
+python-docx
+openpyxl
+pandas
+pdfplumber
+PyMuPDF
+pypdfium2
+
+# OCR (Optional)
+pdf2image
+pytesseract
+
+# Authentication
+python-jose[cryptography]
+passlib[bcrypt]
+
+# Environment
+python-dotenv
+
+# Scheduling
+apscheduler
+
+# Feishu SDK
+lark-oapi
+
+# Async Support
+nest-asyncio

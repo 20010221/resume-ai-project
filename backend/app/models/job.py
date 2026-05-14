@@ -1,13 +1,14 @@
 import logging
+from datetime import datetime, timezone
+from collections import Counter
 from app.database import supabase
 from typing import List, Dict, Optional
-from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
 class Job:
     def __init__(self, id: int, title: str, salary_range: str, description: str, requirements: str, department: str,
-                 job_category: str, experience: str, education: str, status: str = "online", interview_rounds: str = "initial_and_retest", created_at: str = "",
+                 job_category: str, experience: str, education: str, created_at: str, status: str = "online", interview_rounds: str = "initial_and_retest",
                  today_count: int = 0, total_count: int = 0):
         self.id = id
         self.title = title
@@ -18,9 +19,9 @@ class Job:
         self.job_category = job_category or ""
         self.experience = experience
         self.education = education
+        self.created_at = created_at
         self.status = status or "online"
         self.interview_rounds = interview_rounds or "initial_and_retest"
-        self.created_at = created_at
         self.today_count = today_count
         self.total_count = total_count
 
@@ -28,25 +29,18 @@ class Job:
     def create_table(cls):
         pass
 
-    @staticmethod
-    def get_all_job_stats() -> Dict[int, Dict]:
+    @classmethod
+    def _get_resume_counts(cls) -> tuple:
         try:
             today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-            candidates = supabase.table("candidates").select("job_id, created_at").execute()
-            stats = {}
-            for c in candidates.data:
-                job_id = c.get("job_id")
-                if job_id is None:
-                    continue
-                if job_id not in stats:
-                    stats[job_id] = {"today_count": 0, "total_count": 0}
-                stats[job_id]["total_count"] += 1
-                if c.get("created_at") and c.get("created_at") >= today_start:
-                    stats[job_id]["today_count"] += 1
-            return stats
+            today_response = supabase.table("candidates").select("job_id").gte("created_at", today_start).execute()
+            total_response = supabase.table("candidates").select("job_id").execute()
+            today_counter = Counter(c["job_id"] for c in today_response.data if c.get("job_id"))
+            total_counter = Counter(c["job_id"] for c in total_response.data if c.get("job_id"))
+            return today_counter, total_counter
         except Exception as e:
-            logger.error(f"获取岗位统计数据失败: {str(e)}")
-            return {}
+            logger.warning(f"获取投递统计失败: {str(e)}")
+            return Counter(), Counter()
 
     @classmethod
     def create(cls, title: str, salary_range: str = "", description: str = "", requirements: str = "", department: str = "",
@@ -84,9 +78,9 @@ class Job:
                     job_category=row.get("job_category", ""),
                     experience=row.get("experience", ""),
                     education=row.get("education", ""),
+                    created_at=row.get("created_at", ""),
                     status=row.get("status", "online"),
-                    interview_rounds=row.get("interview_rounds", "initial_and_retest"),
-                    created_at=row.get("created_at", "")
+                    interview_rounds=row.get("interview_rounds", "initial_and_retest")
                 )
             else:
                 logger.error(f"Supabase返回空数据，响应: {response}")
@@ -113,26 +107,32 @@ class Job:
                 job_category=row.get("job_category", ""),
                 experience=row.get("experience", ""),
                 education=row.get("education", ""),
+                created_at=row["created_at"],
                 status=row.get("status", "online"),
-                interview_rounds=row.get("interview_rounds", "initial_and_retest"),
-                created_at=row["created_at"]
+                interview_rounds=row.get("interview_rounds", "initial_and_retest")
             )
         except Exception as e:
             logger.error(f"从Supabase获取岗位ID={id}失败: {str(e)}")
             raise Exception(f"获取岗位详情失败: {str(e)}")
 
     @classmethod
-    def get_all(cls, search: str = None) -> List['Job']:
+    def get_all(cls, search: str = None, online_only: bool = False) -> List['Job']:
         try:
             query = supabase.table("jobs").select("*")
+            
+            if online_only:
+                query = query.eq("status", "online")
+            
             if search:
                 query = query.or_(f"title.ilike.%{search}%,department.ilike.%{search}%")
+            
             response = query.order("created_at", desc=True).execute()
-            stats = cls.get_all_job_stats()
+            
+            today_counter, total_counter = cls._get_resume_counts()
+            
             jobs = []
             for row in response.data:
                 job_id = row["id"]
-                job_stats = stats.get(job_id, {"today_count": 0, "total_count": 0})
                 jobs.append(cls(
                     id=job_id,
                     title=row["title"],
@@ -143,13 +143,12 @@ class Job:
                     job_category=row.get("job_category", ""),
                     experience=row.get("experience", ""),
                     education=row.get("education", ""),
+                    created_at=row["created_at"],
                     status=row.get("status", "online"),
                     interview_rounds=row.get("interview_rounds", "initial_and_retest"),
-                    created_at=row["created_at"],
-                    today_count=job_stats["today_count"],
-                    total_count=job_stats["total_count"]
+                    today_count=today_counter.get(job_id, 0),
+                    total_count=total_counter.get(job_id, 0)
                 ))
-            jobs.sort(key=lambda j: (0 if j.status == "online" else 1))
             logger.info(f"从Supabase获取岗位列表成功，共{len(jobs)}条")
             return jobs
         except Exception as e:
@@ -157,14 +156,20 @@ class Job:
             raise Exception(f"获取岗位列表失败: {str(e)}")
 
     @classmethod
-    def get_by_category(cls, category: str) -> List['Job']:
+    def get_by_category(cls, category: str, online_only: bool = False) -> List['Job']:
         try:
-            response = supabase.table("jobs").select("*").eq("job_category", category).order("created_at", desc=True).execute()
-            stats = cls.get_all_job_stats()
+            query = supabase.table("jobs").select("*").eq("job_category", category)
+            
+            if online_only:
+                query = query.eq("status", "online")
+            
+            response = query.order("created_at", desc=True).execute()
+            
+            today_counter, total_counter = cls._get_resume_counts()
+            
             jobs = []
             for row in response.data:
                 job_id = row["id"]
-                job_stats = stats.get(job_id, {"today_count": 0, "total_count": 0})
                 jobs.append(cls(
                     id=job_id,
                     title=row["title"],
@@ -175,14 +180,13 @@ class Job:
                     job_category=row.get("job_category", ""),
                     experience=row.get("experience", ""),
                     education=row.get("education", ""),
+                    created_at=row["created_at"],
                     status=row.get("status", "online"),
                     interview_rounds=row.get("interview_rounds", "initial_and_retest"),
-                    created_at=row["created_at"],
-                    today_count=job_stats["today_count"],
-                    total_count=job_stats["total_count"]
+                    today_count=today_counter.get(job_id, 0),
+                    total_count=total_counter.get(job_id, 0)
                 ))
             logger.info(f"从Supabase获取岗位分类={category}成功，共{len(jobs)}条")
-            jobs.sort(key=lambda j: (0 if j.status == "online" else 1))
             return jobs
         except Exception as e:
             logger.error(f"从Supabase获取岗位分类失败: {str(e)}")
@@ -243,9 +247,9 @@ class Job:
             "job_category": self.job_category,
             "experience": self.experience,
             "education": self.education,
+            "created_at": self.created_at,
             "status": self.status,
             "interview_rounds": self.interview_rounds,
-            "created_at": self.created_at,
             "today_count": self.today_count,
             "total_count": self.total_count
         }

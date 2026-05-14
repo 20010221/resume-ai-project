@@ -4,6 +4,9 @@ import logging
 from pathlib import Path
 import uuid
 import tempfile
+from dotenv import load_dotenv
+
+load_dotenv()
 
 from app.services.storage_adapters.base import StorageAdapter
 from app.services.storage_adapters.supabase_adapter import SupabaseStorageAdapter
@@ -258,10 +261,39 @@ class ResumeService:
             logger.error(f"文本提取异常: {resume_path}, 错误={str(e)}", exc_info=True)
             return ""
 
+    def _is_garbled_text(self, text: str) -> bool:
+        """检测文本是否为乱码"""
+        if not text or len(text) < 100:
+            return False
+        
+        clean_text = text.replace(' ', '').replace('\n', '').replace('\t', '')
+        if not clean_text:
+            return False
+        
+        chinese_chars = sum(1 for c in clean_text if '\u4e00' <= c <= '\u9fa5')
+        total_chars = len(clean_text)
+        
+        chinese_ratio = chinese_chars / total_chars if total_chars > 0 else 0
+        
+        if chinese_ratio < 0.1:
+            return True
+        
+        garbled_patterns = [
+            r'[a-zA-Z0-9]{20,}~~',
+            r'[a-zA-Z0-9_-]{30,}',
+            r'[A-Za-z0-9]{15,}[Hh][Bb]\d{3}',
+        ]
+        
+        for pattern in garbled_patterns:
+            if re.search(pattern, text):
+                logger.debug(f"检测到乱码模式: {pattern}")
+                return True
+        
+        return False
+
     def _extract_text_from_pdf(self, pdf_path: str) -> str:
         text = ""
 
-        # Method 1: pdfplumber
         try:
             import pdfplumber
             with pdfplumber.open(pdf_path) as pdf:
@@ -271,13 +303,15 @@ class ResumeService:
                         text += page_text + "\n"
             if text.strip():
                 logger.info(f"pdfplumber提取成功: {pdf_path}, 长度={len(text)}字符")
-                return text
+                if not self._is_garbled_text(text):
+                    return text
+                else:
+                    logger.warning(f"pdfplumber提取结果疑似乱码，继续尝试其他方法")
         except ImportError:
             logger.debug("pdfplumber未安装")
         except Exception as e:
             logger.debug(f"pdfplumber提取失败: {str(e)}")
 
-        # Method 2: PyMuPDF with blocks (better for formatted PDFs)
         try:
             import fitz
             doc = fitz.open(pdf_path)
@@ -290,13 +324,15 @@ class ResumeService:
             doc.close()
             if text.strip():
                 logger.info(f"PyMuPDF (blocks)提取成功: {pdf_path}, 长度={len(text)}字符")
-                return text
+                if not self._is_garbled_text(text):
+                    return text
+                else:
+                    logger.warning(f"PyMuPDF (blocks)提取结果疑似乱码，继续尝试其他方法")
         except ImportError:
             logger.debug("PyMuPDF(fitz)未安装")
         except Exception as e:
             logger.debug(f"PyMuPDF (blocks)提取失败: {str(e)}")
 
-        # Method 3: PyMuPDF with standard get_text
         try:
             import fitz
             doc = fitz.open(pdf_path)
@@ -308,13 +344,15 @@ class ResumeService:
             doc.close()
             if text.strip():
                 logger.info(f"PyMuPDF提取成功: {pdf_path}, 长度={len(text)}字符")
-                return text
+                if not self._is_garbled_text(text):
+                    return text
+                else:
+                    logger.warning(f"PyMuPDF提取结果疑似乱码，继续尝试其他方法")
         except ImportError:
             logger.debug("PyMuPDF(fitz)未安装")
         except Exception as e:
             logger.debug(f"PyMuPDF提取失败: {str(e)}")
 
-        # Method 4: PyPDF2
         try:
             import PyPDF2
             text = ""
@@ -326,13 +364,15 @@ class ResumeService:
                         text += page_text + "\n"
             if text.strip():
                 logger.info(f"PyPDF2提取成功: {pdf_path}, 长度={len(text)}字符")
-                return text
+                if not self._is_garbled_text(text):
+                    return text
+                else:
+                    logger.warning(f"PyPDF2提取结果疑似乱码，继续尝试其他方法")
         except ImportError:
             logger.debug("PyPDF2未安装")
         except Exception as e:
             logger.debug(f"PyPDF2提取失败: {str(e)}")
 
-        # Method 5: pypdfium2 (best for complex formatted PDFs)
         try:
             import pypdfium2 as pdfium
             doc = pdfium.PdfDocument(pdf_path)
@@ -345,14 +385,16 @@ class ResumeService:
             doc.close()
             if text.strip():
                 logger.info(f"pypdfium2提取成功: {pdf_path}, 长度={len(text)}字符")
-                return text
+                if not self._is_garbled_text(text):
+                    return text
+                else:
+                    logger.warning(f"pypdfium2提取结果疑似乱码，继续尝试其他方法")
         except ImportError:
             logger.debug("pypdfium2未安装")
         except Exception as e:
             logger.debug(f"pypdfium2提取失败: {str(e)}")
 
-        # Method 6: OCR fallback
-        logger.warning(f"常规PDF文本提取为空，尝试OCR方式提取: {pdf_path}")
+        logger.warning(f"常规PDF文本提取为空或乱码，尝试OCR方式提取: {pdf_path}")
         ocr_text = self._extract_text_from_pdf_ocr(pdf_path)
         if ocr_text and ocr_text.strip():
             logger.info(f"OCR提取成功: {pdf_path}, 长度={len(ocr_text)}字符")
@@ -369,26 +411,63 @@ class ResumeService:
             tesseract_cmd = os.getenv("TESSERACT_CMD", "")
             if tesseract_cmd and os.path.exists(tesseract_cmd):
                 pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
+                logger.debug(f"使用Tesseract路径: {tesseract_cmd}")
+
+            poppler_path = os.getenv("POPPLER_PATH", "")
+            if poppler_path and os.path.exists(poppler_path):
+                logger.debug(f"使用Poppler路径: {poppler_path}")
+            else:
+                poppler_path = None
 
             dpi = int(os.getenv("OCR_DPI", "300"))
-            images = convert_from_path(pdf_path, dpi=dpi)
+            logger.info(f"开始OCR提取: DPI={dpi}, 文件={pdf_path}")
+            
+            try:
+                if poppler_path:
+                    images = convert_from_path(pdf_path, dpi=dpi, poppler_path=poppler_path)
+                else:
+                    images = convert_from_path(pdf_path, dpi=dpi)
+            except Exception as convert_error:
+                error_msg = str(convert_error)
+                if "poppler" in error_msg.lower() or "PDFInfoNotInstalledError" in error_msg:
+                    logger.error("OCR失败: Poppler未安装或未配置。请安装poppler-utils并配置POPPLER_PATH环境变量")
+                    logger.error("Windows: 从 https://github.com/oschwartz10612/poppler-windows/releases 下载")
+                    logger.error("Linux: sudo apt-get install poppler-utils")
+                else:
+                    logger.error(f"PDF转图片失败: {error_msg}")
+                return ""
+            
+            logger.info(f"PDF转换成功，共{len(images)}页")
+            
             text = ""
+            ocr_lang = os.getenv("OCR_LANG", "chi_sim+eng")
+            
             for i, image in enumerate(images):
                 try:
-                    page_text = pytesseract.image_to_string(image, lang='chi_sim+eng')
+                    logger.debug(f"OCR处理第{i+1}页...")
+                    page_text = pytesseract.image_to_string(image, lang=ocr_lang)
                     if page_text:
                         text += page_text + "\n"
                     logger.debug(f"OCR第{i+1}页提取成功，长度={len(page_text) if page_text else 0}字符")
                 except Exception as page_error:
-                    logger.warning(f"OCR单页提取失败(页{i+1}): {str(page_error)}")
-                    continue
+                    error_msg = str(page_error)
+                    if "tesseract" in error_msg.lower():
+                        logger.error(f"OCR失败: Tesseract未安装或语言包缺失。请安装Tesseract OCR和中文语言包(chi_sim)")
+                        logger.error("Windows: 从 https://github.com/UB-Mannheim/tesseract/wiki 下载")
+                        logger.error("Linux: sudo apt-get install tesseract-ocr tesseract-ocr-chi-sim")
+                        return ""
+                    else:
+                        logger.warning(f"OCR单页提取失败(页{i+1}): {error_msg}")
+                        continue
 
             return text
         except ImportError as e:
-            logger.debug(f"OCR依赖未安装(pdf2image/pytesseract): {str(e)}")
+            missing_module = str(e).split("'")[1] if "'" in str(e) else "未知模块"
+            logger.error(f"OCR依赖未安装: {missing_module}")
+            logger.error("请安装: pip install pdf2image pytesseract")
             return ""
         except Exception as e:
-            logger.warning(f"OCR提取失败: {str(e)}")
+            logger.error(f"OCR提取失败: {str(e)}")
             return ""
 
     def _extract_text_from_docx(self, docx_path: str) -> str:

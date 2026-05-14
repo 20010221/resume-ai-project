@@ -16,7 +16,7 @@ router = APIRouter()
 
 
 @router.get("/", response_model=List[AnnouncementResponse])
-async def list_announcements(current_user=Depends(require_access(["hr", "director", "boss"]))):
+async def list_announcements(current_user=Depends(require_access(["hr", "director", "boss", "user", "admin"]))):
     role = current_user.get("role", "")
     if role in ("boss", "admin"):
         announcements = Announcement.get_all()
@@ -26,7 +26,7 @@ async def list_announcements(current_user=Depends(require_access(["hr", "directo
 
 
 @router.get("/active", response_model=List[AnnouncementResponse])
-async def list_active_announcements(current_user=Depends(require_access(["hr", "director", "boss"]))):
+async def list_active_announcements(current_user=Depends(require_access(["hr", "director", "boss", "user", "admin"]))):
     role = current_user.get("role", "")
     user_id = current_user.get("user_id", "")
     if role in ("boss", "admin"):
@@ -45,7 +45,7 @@ async def list_active_announcements(current_user=Depends(require_access(["hr", "
 
 
 @router.get("/unread-count")
-async def get_unread_count(current_user=Depends(require_access(["hr", "director", "boss"]))):
+async def get_unread_count(current_user=Depends(require_access(["hr", "director", "boss", "user", "admin"]))):
     role = current_user.get("role", "")
     user_id = current_user.get("user_id", "")
     count = Announcement.get_unread_count(user_id, role)
@@ -53,7 +53,7 @@ async def get_unread_count(current_user=Depends(require_access(["hr", "director"
 
 
 @router.get("/unread", response_model=List[AnnouncementResponse])
-async def list_unread_announcements(current_user=Depends(require_access(["hr", "director", "boss"]))):
+async def list_unread_announcements(current_user=Depends(require_access(["hr", "director", "boss", "user", "admin"]))):
     role = current_user.get("role", "")
     user_id = current_user.get("user_id", "")
     announcements = Announcement.get_unread_announcements(user_id, role)
@@ -61,7 +61,7 @@ async def list_unread_announcements(current_user=Depends(require_access(["hr", "
 
 
 @router.get("/todo")
-async def get_todo_items(current_user=Depends(require_access(["hr", "director", "boss"]))):
+async def get_todo_items(current_user=Depends(require_access(["hr", "director", "boss", "user", "admin"]))):
     role = current_user.get("role", "")
     user_id = current_user.get("user_id", "")
     todo_items = {
@@ -141,7 +141,7 @@ async def get_todo_items(current_user=Depends(require_access(["hr", "director", 
 
 
 @router.post("/{announcement_id}/read")
-async def mark_announcement_read(announcement_id: int, current_user=Depends(require_access(["hr", "director", "boss"]))):
+async def mark_announcement_read(announcement_id: int, current_user=Depends(require_access(["hr", "director", "boss", "user", "admin"]))):
     user_id = current_user.get("user_id", "")
     announcement = Announcement.get_by_id(announcement_id)
     if not announcement:
@@ -153,7 +153,7 @@ async def mark_announcement_read(announcement_id: int, current_user=Depends(requ
 
 
 @router.get("/{announcement_id}", response_model=AnnouncementResponse)
-async def get_announcement(announcement_id: int, current_user=Depends(require_access(["hr", "director", "boss"]))):
+async def get_announcement(announcement_id: int, current_user=Depends(require_access(["hr", "director", "boss", "user", "admin"]))):
     announcement = Announcement.get_by_id(announcement_id)
     if not announcement:
         raise HTTPException(status_code=404, detail="公告不存在")
@@ -161,7 +161,7 @@ async def get_announcement(announcement_id: int, current_user=Depends(require_ac
 
 
 @router.post("/", response_model=AnnouncementResponse)
-async def create_announcement(request: AnnouncementCreate, current_user=Depends(require_access(["hr", "director", "boss"]))):
+async def create_announcement(request: AnnouncementCreate, current_user=Depends(require_access(["hr", "director", "boss", "user", "admin"]))):
     created_by = current_user.get("display_name") or current_user.get("username", "系统")
 
     publish_time = request.publish_time
@@ -186,12 +186,16 @@ async def create_announcement(request: AnnouncementCreate, current_user=Depends(
         "target_roles": announcement.target_roles,
         "created_by": announcement.created_by
     })
+    logger.info(f"公告创建成功: id={announcement.id}, title={announcement.title}, target_roles={announcement.target_roles}")
+    logger.info(f"WebSocket 广播: announcement_created, 当前连接数: {len(manager.active_connections)}")
 
     target_roles = request.target_roles or []
-    if not target_roles or "hr" in target_roles:
+    should_notify = not target_roles or len(target_roles) == 0 or "hr" in target_roles
+    if should_notify:
         try:
             message = f"📢 新公告发布\n标题：{request.title}\n发布人：{created_by}\n请及时查看"
             await webhook_service.send_feishu_text(message)
+            logger.info(f"公告飞书通知发送成功: title={request.title}")
         except Exception as webhook_error:
             logger.warning(f"公告发布群通知发送失败: {webhook_error}")
 
@@ -199,7 +203,7 @@ async def create_announcement(request: AnnouncementCreate, current_user=Depends(
 
 
 @router.put("/{announcement_id}", response_model=AnnouncementResponse)
-async def update_announcement(announcement_id: int, request: AnnouncementUpdate, current_user=Depends(require_access(["hr", "director", "boss"]))):
+async def update_announcement(announcement_id: int, request: AnnouncementUpdate, current_user=Depends(require_access(["hr", "director", "boss", "user", "admin"]))):
     announcement = Announcement.get_by_id(announcement_id)
     if not announcement:
         raise HTTPException(status_code=404, detail="公告不存在")
@@ -229,7 +233,7 @@ async def update_announcement(announcement_id: int, request: AnnouncementUpdate,
 
 
 @router.delete("/{announcement_id}")
-async def delete_announcement(announcement_id: int, current_user=Depends(require_access(["hr", "director", "boss"]))):
+async def delete_announcement(announcement_id: int, current_user=Depends(require_access(["hr", "director", "boss", "user", "admin"]))):
     announcement = Announcement.get_by_id(announcement_id)
     if not announcement:
         raise HTTPException(status_code=404, detail="公告不存在")

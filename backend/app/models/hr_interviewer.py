@@ -84,22 +84,16 @@ class HRInterviewer:
             if feishu_user_id is not None:
                 data["feishu_user_id"] = feishu_user_id
 
-            logger.info(f"尝试创建面试官: name={name}, data={data}")
-
             response = supabase.table("hr_interviewers").insert(data).execute()
-
-            logger.info(f"Supabase响应: data={response.data}, status_code={getattr(response, 'status_code', 'N/A')}")
 
             if response.data:
                 logger.info(f"创建面试官成功: {name}")
                 return HRInterviewer(**response.data[0])
             else:
-                logger.error(f"创建面试官失败: response.data为空, response={response}")
+                logger.error(f"创建面试官失败: response.data为空")
                 return None
         except Exception as e:
-            import traceback
-            logger.error(f"创建面试官异常: type={type(e).__name__}, message={str(e)}")
-            logger.error(traceback.format_exc())
+            logger.error(f"创建面试官异常: {str(e)}")
             return None
 
     @staticmethod

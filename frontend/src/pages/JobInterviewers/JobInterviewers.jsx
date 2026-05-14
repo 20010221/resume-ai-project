@@ -5,7 +5,7 @@ import {
   Modal,
   Form,
   Input,
-  message,
+  App,
   Popconfirm,
   Space,
   Card,
@@ -20,6 +20,7 @@ import {
   UserOutlined,
 } from "@ant-design/icons";
 import axiosInstance from "../../utils/axiosInstance";
+import { useMessage } from "../../hooks/useMessage";
 import { useData } from "../../contexts/DataContext";
 
 const { Title } = Typography;
@@ -28,6 +29,7 @@ const { Option } = Select;
 const INTERVIEWER_TYPES = ["初试面试官", "复试面试官"];
 
 const JobInterviewers = () => {
+  const message = useMessage();
   const { jobs, refreshInterviewerNames } = useData();
   const [interviewers, setInterviewers] = useState([]);
   const [loading, setLoading] = useState(false);

@@ -17,6 +17,11 @@ class CandidateBase(BaseModel):
     skills: Optional[str] = None
     processing_status: Optional[str] = "pending"
     hr_name: Optional[str] = None
+    file_hash: Optional[str] = None
+    hire_date: Optional[datetime] = None
+    onboard_date: Optional[datetime] = None
+    hire_notes: Optional[str] = None
+    source_talent_id: Optional[int] = None
 
 class CandidateCreate(CandidateBase):
     pass
@@ -41,6 +46,10 @@ class CandidateUpdate(BaseModel):
     recommendation: Optional[str] = None
     processing_status: Optional[str] = None
     hr_name: Optional[str] = None
+    hire_date: Optional[datetime] = None
+    onboard_date: Optional[datetime] = None
+    hire_notes: Optional[str] = None
+    source_talent_id: Optional[int] = None
 
 class CandidateResponse(CandidateBase):
     id: int
@@ -52,6 +61,11 @@ class CandidateResponse(CandidateBase):
     recommendation: Optional[str] = None
     created_at: datetime
     attachments: Optional[List[dict]] = None
+    file_hash: Optional[str] = None
+    hire_date: Optional[datetime] = None
+    onboard_date: Optional[datetime] = None
+    hire_notes: Optional[str] = None
+    source_talent_id: Optional[int] = None
 
     class Config:
         from_attributes = True

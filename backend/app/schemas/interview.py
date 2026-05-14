@@ -19,6 +19,8 @@ class InterviewBase(BaseModel):
     rejection_reason: Optional[str] = None
     rejection_details: Optional[str] = None
     onboarding_date: Optional[str] = None
+    interview_round: Optional[str] = '初试'
+    retest_status: Optional[str] = None
     interview_status: Optional[str] = '待安排'
     reminder_enabled: Optional[bool] = False
     reminder_date: Optional[str] = None
@@ -44,6 +46,8 @@ class InterviewUpdate(BaseModel):
     rejection_reason: Optional[str] = None
     rejection_details: Optional[str] = None
     onboarding_date: Optional[str] = None
+    interview_round: Optional[str] = None
+    retest_status: Optional[str] = None
     approval_status: Optional[str] = None
     hr_name: Optional[str] = None
     hr_approved_by: Optional[str] = None
@@ -64,7 +68,12 @@ class InterviewUpdate(BaseModel):
 
 class InterviewApprovalCreate(BaseModel):
     action: str
-    comment: Optional[str] = None
+    hr_comment: Optional[str] = None
+    interviewer_comment: Optional[str] = None
+
+
+class WithdrawRequest(BaseModel):
+    cancel_reason: Optional[str] = None
 
 
 class InterviewResponse(InterviewBase):
@@ -87,6 +96,8 @@ class InterviewResponse(InterviewBase):
     reminder_date: Optional[datetime] = None
     status_note: Optional[str] = None
     available_time_note: Optional[str] = None
+    interview_round: Optional[str] = '初试'
+    retest_status: Optional[str] = None
 
     class Config:
         from_attributes = True

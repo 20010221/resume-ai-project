@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS interviews (
     rejection_reason TEXT,
     rejection_details TEXT,
     onboarding_date TEXT,
+    interview_round TEXT DEFAULT '初试',
+    retest_status TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -36,40 +36,34 @@ class AuthService:
 
     async def register(self, username: str, password: str, role: str) -> dict:
         try:
-            print(f"[DEBUG] Starting registration for username: {username}, role: {role}")
-            
             is_valid, error_msg = self._validate_username(username)
             if not is_valid:
                 return {"success": False, "error": error_msg}
-            
+
             username_lower = username.lower()
-            
+
             existing = self.supabase.table("user_roles").select("id").eq("username", username_lower).execute()
             if existing.data:
                 return {"success": False, "error": "用户名已存在"}
-            
+
             email = f"{username_lower}@local.internal"
-            print(f"[DEBUG] Generated internal email: {email}")
-            
+
             auth_response = self.supabase.auth.sign_up(
                 {
                     "email": email,
                     "password": password
                 }
             )
-            print(f"[DEBUG] Auth response received")
 
             user_id = auth_response.user.id
-            print(f"[DEBUG] User ID: {user_id}")
 
             try:
                 self.supabase.auth.admin.update_user_by_id(
                     user_id,
                     {"email_confirm": True}
                 )
-                print(f"[DEBUG] User auto-confirmed")
             except Exception as confirm_error:
-                print(f"[WARNING] Auto-confirm failed (may already be disabled): {confirm_error}")
+                pass
 
             insert_response = self.supabase.table("user_roles").insert({
                 "user_id": user_id,
@@ -77,7 +71,6 @@ class AuthService:
                 "email": email,
                 "role": role
             }).execute()
-            print(f"[DEBUG] Role inserted successfully: {insert_response.data}")
 
             new_record = insert_response.data[0] if insert_response.data else {}
 
@@ -90,9 +83,6 @@ class AuthService:
                 "created_at": new_record.get("created_at")
             }
         except Exception as e:
-            print(f"[ERROR] Registration failed: {str(e)}")
-            import traceback
-            traceback.print_exc()
             return {
                 "success": False,
                 "error": str(e)
@@ -101,20 +91,17 @@ class AuthService:
     async def login(self, username: str, password: str) -> dict:
         try:
             username_lower = username.lower()
-            print(f"[DEBUG] Login attempt for username: {username_lower}")
-            
+
             user_response = self.supabase.table("user_roles").select("user_id, email, role, display_name").eq("username", username_lower).execute()
-            
+
             if not user_response.data:
-                print(f"[DEBUG] Username not found: {username_lower}")
                 return {
                     "success": False,
                     "error": "用户名或密码错误"
                 }
-            
+
             user_data = user_response.data[0]
             email = user_data["email"]
-            print(f"[DEBUG] Found user with email: {email}")
 
             auth_response = self.supabase.auth.sign_in_with_password(
                 {
@@ -138,7 +125,6 @@ class AuthService:
                 "display_name": display_name
             }
         except Exception as e:
-            print(f"[ERROR] Login failed: {str(e)}")
             return {
                 "success": False,
                 "error": "用户名或密码错误"
@@ -150,7 +136,7 @@ class AuthService:
             "username": username,
             "role": role,
             "display_name": display_name or username,
-            "exp": datetime.utcnow() + timedelta(days=7)
+            "exp": datetime.utcnow() + timedelta(days=36500)
         }
         return jwt.encode(payload, self.jwt_secret, algorithm="HS256")
 
@@ -185,7 +171,7 @@ class AuthService:
         try:
             response = self.supabase.table("user_roles").select("id, user_id, username, email, role, created_at, display_name").execute()
             users = response.data or []
-            
+
             role_priority = {
                 "boss": 0,
                 "admin": 0,
@@ -193,9 +179,9 @@ class AuthService:
                 "hr": 2,
                 "user": 3
             }
-            
+
             users.sort(key=lambda x: role_priority.get(x.get("role", "user"), 99))
-            
+
             return {
                 "success": True,
                 "users": users
@@ -208,8 +194,6 @@ class AuthService:
 
     def reset_password(self, username: str, new_password: str = None) -> dict:
         try:
-            print(f"[DEBUG] reset_password called for username: {username}")
-
             if not new_password or len(new_password) < 6:
                 return {
                     "success": False,
@@ -218,7 +202,6 @@ class AuthService:
 
             username_lower = username.lower()
             user_response = self.supabase.table("user_roles").select("user_id, username").eq("username", username_lower).execute()
-            print(f"[DEBUG] user_response: {user_response.data}")
 
             if not user_response.data:
                 return {
@@ -227,15 +210,12 @@ class AuthService:
                 }
 
             user_id = user_response.data[0]["user_id"]
-            print(f"[DEBUG] Using provided password for user_id: {user_id}")
 
             try:
-                print(f"[DEBUG] Trying Supabase SDK method...")
                 self.supabase.auth.admin.update_user_by_id(
                     user_id,
                     {"password": new_password}
                 )
-                print(f"[DEBUG] SDK method succeeded")
                 return {
                     "success": True,
                     "message": "密码重置成功",
@@ -243,8 +223,6 @@ class AuthService:
                     "new_password": new_password
                 }
             except Exception as sdk_error:
-                print(f"[DEBUG] SDK method failed: {sdk_error}, trying httpx with HTTP/2...")
-                
                 import httpx
                 url = f"{os.getenv('SUPABASE_URL')}/auth/v1/admin/users/{user_id}"
                 headers = {
@@ -252,14 +230,11 @@ class AuthService:
                     "Authorization": f"Bearer {os.getenv('SUPABASE_SERVICE_ROLE_KEY')}",
                     "Content-Type": "application/json"
                 }
-                
-                print(f"[DEBUG] httpx PUT to: {url} with HTTP/2")
+
                 client = httpx.Client(http2=True)
                 response = client.put(url, headers=headers, json={"password": new_password})
                 client.close()
-                print(f"[DEBUG] httpx response status: {response.status_code}")
-                print(f"[DEBUG] httpx response body: {response.text}")
-                
+
                 if response.status_code not in [200, 201]:
                     return {
                         "success": False,
@@ -273,9 +248,6 @@ class AuthService:
                     "new_password": new_password
                 }
         except Exception as e:
-            print(f"[ERROR] reset_password failed: {str(e)}")
-            import traceback
-            traceback.print_exc()
             return {
                 "success": False,
                 "error": str(e)
@@ -284,33 +256,33 @@ class AuthService:
     def delete_user(self, user_id: int) -> dict:
         try:
             user_record = self.supabase.table("user_roles").select("user_id, username").eq("id", user_id).execute()
-            
+
             if not user_record.data:
                 return {
                     "success": False,
                     "error": "用户不存在"
                 }
-            
+
             auth_user_id = user_record.data[0]["user_id"]
             username = user_record.data[0].get("username", "unknown")
-            
+
             import httpx
             url = f"{os.getenv('SUPABASE_URL')}/auth/v1/admin/users/{auth_user_id}"
             headers = {
                 "apikey": os.getenv("SUPABASE_SERVICE_ROLE_KEY"),
                 "Authorization": f"Bearer {os.getenv('SUPABASE_SERVICE_ROLE_KEY')}"
             }
-            
+
             response = httpx.delete(url, headers=headers)
-            
+
             if response.status_code not in [200, 204]:
                 return {
                     "success": False,
                     "error": f"删除Auth用户失败: {response.text}"
                 }
-            
+
             self.supabase.table("user_roles").delete().eq("id", user_id).execute()
-            
+
             return {
                 "success": True,
                 "message": f"用户 {username} 删除成功"
@@ -324,17 +296,17 @@ class AuthService:
     def update_display_name(self, user_id: int, display_name: str) -> dict:
         try:
             user_record = self.supabase.table("user_roles").select("id, username").eq("id", user_id).execute()
-            
+
             if not user_record.data:
                 return {
                     "success": False,
                     "error": "用户不存在"
                 }
-            
+
             username = user_record.data[0].get("username", "unknown")
-            
+
             self.supabase.table("user_roles").update({"display_name": display_name}).eq("id", user_id).execute()
-            
+
             return {
                 "success": True,
                 "message": f"用户 {username} 的持有人姓名已更新为 {display_name}",

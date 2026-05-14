@@ -28,6 +28,7 @@ async def _run_scheduler():
                 await _cleanup_upload_records()
                 await _cleanup_rejected_candidates()
                 await _update_interview_status()
+                await _check_interview_schedule_reminders()
                 await _check_interview_reminders()
                 await _check_pending_approval_reminders()
             except Exception as e:
@@ -256,59 +257,131 @@ async def _check_interview_reminders():
             from app.schemas.interview import InterviewUpdate
             from app.services.webhook_service import webhook_service
             from app.services.feishu_card_service import feishu_card_service
+            from app.services.settings_service import SettingsService
             from app.websocket_manager import manager
             from datetime import datetime
 
             if supabase is None:
                 return
 
-            now = datetime.now().isoformat()
-            response = supabase.table("interviews").select("*").eq("reminder_enabled", True).lte("reminder_date", now).execute()
+            settings_service = SettingsService()
+            settings = settings_service.get_settings()
+            reminder_hours = settings.get("system", {}).get("interview_reminder_hours", 1)
 
-            if not response.data:
-                return
+            now = datetime.now()
+            
+            response = supabase.table("interviews").select("*").eq("reminder_enabled", True).lte("reminder_date", now.isoformat()).execute()
 
-            for interview_row in response.data:
-                interview_id = interview_row["id"]
-                candidate_id = interview_row.get("candidate_id")
+            if response.data:
+                for interview_row in response.data:
+                    interview_id = interview_row["id"]
+                    candidate_id = interview_row.get("candidate_id")
 
-                Interview.update(interview_id, InterviewUpdate(reminder_enabled=False))
+                    Interview.update(interview_id, InterviewUpdate(reminder_enabled=False))
 
-                candidate = Candidate.get_by_id(candidate_id) if candidate_id else None
-                job = Job.get_by_id(candidate.job_id) if candidate and candidate.job_id else None
+                    candidate = Candidate.get_by_id(candidate_id) if candidate_id else None
+                    job = Job.get_by_id(candidate.job_id) if candidate and candidate.job_id else None
 
-                candidate_name = candidate.name if candidate else "未知"
-                job_title = job.title if job else None
-                interviewer = interview_row.get("interviewer", "")
-                hr_name = interview_row.get("hr_name", "")
-                reminder_date = interview_row.get("reminder_date", "")
+                    candidate_name = candidate.name if candidate else "未知"
+                    job_title = job.title if job else None
+                    interviewer = interview_row.get("interviewer", "")
+                    hr_name = interview_row.get("hr_name", "")
+                    reminder_date = interview_row.get("reminder_date", "")
 
-                try:
-                    await webhook_service.notify_interview_reminder(
-                        candidate_name=candidate_name,
-                        job_title=job_title,
-                        interviewer=interviewer,
-                        hr_name=hr_name,
-                        reminder_date=reminder_date
-                    )
-                except Exception as e:
-                    pass
+                    try:
+                        await webhook_service.notify_interview_reminder(
+                            candidate_name=candidate_name,
+                            job_title=job_title,
+                            interviewer=interviewer,
+                            hr_name=hr_name,
+                            reminder_date=reminder_date
+                        )
+                    except Exception as e:
+                        pass
 
-                try:
-                    interview_obj = Interview.get_by_id(interview_id)
-                    await feishu_card_service.send_interview_reminder_notification(
-                        interview=interview_obj,
-                        candidate=candidate,
-                        job=job,
-                        reminder_date=reminder_date
-                    )
-                except Exception as e:
-                    pass
+                    try:
+                        interview_obj = Interview.get_by_id(interview_id)
+                        await feishu_card_service.send_interview_reminder_notification(
+                            interview=interview_obj,
+                            candidate=candidate,
+                            job=job,
+                            reminder_date=reminder_date
+                        )
+                    except Exception as e:
+                        pass
 
-                try:
-                    await manager.broadcast("interview_reminder", {"id": interview_id, "candidate_id": candidate_id})
-                except Exception as e:
-                    pass
+                    try:
+                        await manager.broadcast("interview_reminder", {"id": interview_id, "candidate_id": candidate_id})
+                    except Exception as e:
+                        pass
+
+            auto_reminder_response = supabase.table("interviews").select("*").is_("result", "null").not_.is_("interview_date", "null").not_.is_("interviewer", "null").execute()
+
+            if auto_reminder_response.data:
+                for interview_row in auto_reminder_response.data:
+                    interview_id = interview_row["id"]
+                    candidate_id = interview_row.get("candidate_id")
+                    interview_date_str = interview_row.get("interview_date")
+                    
+                    if not interview_date_str:
+                        continue
+                    
+                    try:
+                        if "T" in interview_date_str:
+                            interview_date = datetime.strptime(interview_date_str.replace("T", " ").split(".")[0], "%Y-%m-%d %H:%M:%S")
+                        else:
+                            interview_date = datetime.strptime(interview_date_str, "%Y-%m-%d %H:%M")
+                    except ValueError:
+                        continue
+
+                    reminder_time = interview_date - timedelta(hours=reminder_hours)
+                    
+                    if now >= reminder_time and now < interview_date:
+                        auto_reminder_sent = interview_row.get("auto_reminder_sent", False)
+                        
+                        if not auto_reminder_sent:
+                            candidate = Candidate.get_by_id(candidate_id) if candidate_id else None
+                            job = Job.get_by_id(candidate.job_id) if candidate and candidate.job_id else None
+
+                            candidate_name = candidate.name if candidate else "未知"
+                            job_title = job.title if job else None
+                            interviewer = interview_row.get("interviewer", "")
+
+                            try:
+                                await webhook_service.notify_interview_reminder(
+                                    candidate_name=candidate_name,
+                                    job_title=job_title,
+                                    interviewer=interviewer,
+                                    hr_name=interview_row.get("hr_name", ""),
+                                    reminder_date=interview_date_str
+                                )
+                            except Exception as e:
+                                logger.warning(f"发送自动面试提醒Webhook失败: {e}")
+
+                            try:
+                                interview_obj = Interview.get_by_id(interview_id)
+                                await feishu_card_service.send_interview_reminder_notification(
+                                    interview=interview_obj,
+                                    candidate=candidate,
+                                    job=job,
+                                    reminder_date=interview_date_str
+                                )
+                            except Exception as e:
+                                logger.warning(f"发送自动面试提醒卡片失败: {e}")
+
+                            try:
+                                await manager.broadcast("interview_reminder", {
+                                    "id": interview_id, 
+                                    "candidate_id": candidate_id,
+                                    "message": f"面试即将开始：候选人{candidate_name}的面试将在{reminder_hours}小时后开始"
+                                })
+                            except Exception as e:
+                                logger.warning(f"发送自动面试提醒WebSocket失败: {e}")
+
+                            try:
+                                supabase.table("interviews").update({"auto_reminder_sent": True}).eq("id", interview_id).execute()
+                            except Exception as e:
+                                logger.warning(f"更新自动提醒状态失败: {e}")
 
             return
 
@@ -394,3 +467,92 @@ async def _check_pending_approval_reminders():
 
     except Exception as e:
         logger.error(f"审批提醒检查失败: {e}")
+
+
+async def _check_interview_schedule_reminders():
+    """检查面试安排提醒 - 通过初筛后需要提醒HR安排面试"""
+    global _reminder_check_counter
+    _reminder_check_counter += 1
+    if _reminder_check_counter < 15:
+        return
+    _reminder_check_counter = 0
+
+    max_retries = 3
+    retry_delay = 5
+
+    for attempt in range(max_retries):
+        try:
+            from app.database import supabase
+            from app.models.candidate import Candidate
+            from app.models.job import Job
+            from app.services.settings_service import SettingsService
+            from app.services.webhook_service import webhook_service
+            from app.websocket_manager import manager
+
+            if supabase is None:
+                return
+
+            settings_service = SettingsService()
+            settings = settings_service.get_settings()
+            reminder_minutes = settings.get("system", {}).get("interview_schedule_reminder_minutes", 60)
+
+            now = datetime.now()
+            cutoff_time = (now - timedelta(minutes=reminder_minutes)).strftime("%Y-%m-%d %H:%M:%S")
+
+            response = supabase.table("candidates").select("*").eq("status", "通过初筛").lt("status_changed_at", cutoff_time).execute()
+            
+            if not response.data:
+                return
+
+            for candidate_row in response.data:
+                candidate_id = candidate_row["id"]
+                candidate_name = candidate_row.get("name", "未知")
+                job_id = candidate_row.get("job_id")
+                
+                interview_response = supabase.table("interviews").select("id").eq("candidate_id", candidate_id).execute()
+                if interview_response.data:
+                    has_scheduled = any(
+                        i.get("interview_date") or i.get("interviewer")
+                        for i in interview_response.data
+                    )
+                    if has_scheduled:
+                        continue
+
+                job = Job.get_by_id(job_id) if job_id else None
+                job_title = job.title if job else "未知岗位"
+
+                try:
+                    await webhook_service.notify_interview_schedule_reminder(
+                        candidate_name=candidate_name,
+                        job_title=job_title,
+                        reminder_minutes=reminder_minutes
+                    )
+                except Exception as e:
+                    logger.warning(f"发送面试安排提醒Webhook失败: {e}")
+
+                try:
+                    await manager.broadcast("interview_schedule_reminder", {
+                        "candidate_id": candidate_id,
+                        "candidate_name": candidate_name,
+                        "job_title": job_title,
+                        "message": f"候选人{candidate_name}({job_title})通过初筛已超过{reminder_minutes}分钟，请及时安排面试"
+                    })
+                except Exception as e:
+                    logger.warning(f"发送面试安排提醒WebSocket失败: {e}")
+
+            logger.info(f"面试安排提醒检查完成，共{len(response.data)}位候选人需要提醒")
+            return
+
+        except Exception as e:
+            error_str = str(e)
+            if attempt < max_retries - 1:
+                if "10060" in error_str or "timed out" in error_str.lower() or "Server disconnected" in error_str:
+                    logger.warning(f"面试安排提醒检查失败（尝试 {attempt+1}/{max_retries}），{retry_delay}秒后重试: {error_str}")
+                    await asyncio.sleep(retry_delay)
+                    retry_delay *= 2
+                else:
+                    logger.error(f"面试安排提醒检查失败: {error_str}")
+                    return
+            else:
+                logger.error(f"面试安排提醒检查失败（已重试{max_retries}次）: {error_str}")
+                return

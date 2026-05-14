@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Button, Table, Modal, Form, Input, message, Tag, Popconfirm, Checkbox, Badge, Space } from 'antd'
+import { Button, Table, Modal, Form, Input, App, Tag, Popconfirm, Checkbox, Badge, Space } from 'antd'
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, BellOutlined, EyeOutlined
 } from '@ant-design/icons'
 import axiosInstance from '../../utils/axiosInstance'
+import { useMessage } from '../../hooks/useMessage'
 import { useWebSocket } from '../../hooks/useWebSocket'
 import '../../styles/theme.css'
 import dayjs from 'dayjs'
@@ -14,6 +15,7 @@ dayjs.extend(utc)
 const { TextArea } = Input
 
 const Announcements = () => {
+  const message = useMessage();
   const [announcements, setAnnouncements] = useState([])
   const [loading, setLoading] = useState(false)
   const [modalVisible, setModalVisible] = useState(false)
@@ -194,21 +196,31 @@ const Announcements = () => {
       title: '操作',
       key: 'action',
       width: 200,
-      render: (_, record) => (
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Button type="text" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(record)}>
-            查看
-          </Button>
-          <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openModal(record)}>
-            编辑
-          </Button>
-          <Popconfirm title="确定删除该公告？" onConfirm={() => handleDelete(record.id)} okText="确定" cancelText="取消">
-            <Button type="text" size="small" danger icon={<DeleteOutlined />}>
-              删除
+      render: (_, record) => {
+        const isAdmin = currentUser && (currentUser.role === 'boss' || currentUser.role === 'admin');
+        const isCreator = currentUser && (currentUser.username === record.created_by || currentUser.display_name === record.created_by);
+        const canEdit = isAdmin || isCreator;
+        
+        return (
+          <div style={{ display: 'flex', gap: 8 }}>
+            <Button type="text" size="small" icon={<EyeOutlined />} onClick={() => handleViewDetail(record)}>
+              查看
             </Button>
-          </Popconfirm>
-        </div>
-      ),
+            {canEdit && (
+              <>
+                <Button type="text" size="small" icon={<EditOutlined />} onClick={() => openModal(record)}>
+                  编辑
+                </Button>
+                <Popconfirm title="确定删除该公告？" onConfirm={() => handleDelete(record.id)} okText="确定" cancelText="取消">
+                  <Button type="text" size="small" danger icon={<DeleteOutlined />}>
+                    删除
+                  </Button>
+                </Popconfirm>
+              </>
+            )}
+          </div>
+        );
+      },
     },
   ]
 

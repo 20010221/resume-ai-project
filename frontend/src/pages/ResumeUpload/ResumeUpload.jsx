@@ -43,6 +43,7 @@ const ResumeUpload = () => {
   const [uploadRecords, setUploadRecords] = useState([]);
   const [uploadRecordsTotal, setUploadRecordsTotal] = useState(0);
   const [uploadRecordsPage, setUploadRecordsPage] = useState(1);
+  const [analyzingCandidates, setAnalyzingCandidates] = useState(new Set());
 
   // [ENHANCE-UPLOAD] Task 8: 预览相关state
   const [previewVideo, setPreviewVideo] = useState(null);
@@ -54,6 +55,32 @@ const ResumeUpload = () => {
     const interval = setInterval(fetchQueueStatus, 30000);
     return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    if (analyzingCandidates.size === 0) return;
+    
+    const interval = setInterval(async () => {
+      const updatedCandidates = new Set(analyzingCandidates);
+      
+      for (const candidateId of analyzingCandidates) {
+        try {
+          const response = await axiosInstance.get(`/candidates/${candidateId}`);
+          if (response.data.name && response.data.name !== "未提取到信息") {
+            updatedCandidates.delete(candidateId);
+            fetchUploadRecords();
+          }
+        } catch (error) {
+          console.error("获取候选人信息失败:", error);
+        }
+      }
+      
+      if (updatedCandidates.size !== analyzingCandidates.size) {
+        setAnalyzingCandidates(updatedCandidates);
+      }
+    }, 5000);
+    
+    return () => clearInterval(interval);
+  }, [analyzingCandidates]);
 
   const fetchJobs = async () => {
     try {
@@ -80,7 +107,7 @@ const ResumeUpload = () => {
   // [ENHANCE-UPLOAD] Task 7: 获取上传记录
   const fetchUploadRecords = async (page = 1) => {
     try {
-      const response = await axiosInstance.get("/candidates/upload-records", {
+      const response = await axiosInstance.get("/uploads/upload-records", {
         params: { page, page_size: 10 }
       });
       if (response.data) {
@@ -196,6 +223,10 @@ const ResumeUpload = () => {
         // [ENHANCE-UPLOAD] Task 6: 记录最后一个成功的候选人ID和姓名
         setPortfolioCandidateId(candidate.id);
         setPortfolioCandidateName(candidate.name || extractedInfo.name || "未知");
+        // 添加到分析中列表
+        if (candidate.id && (!candidate.name || candidate.name === "未提取到信息")) {
+          setAnalyzingCandidates(prev => new Set([...prev, candidate.id]));
+        }
       } catch (error) {
         if (error.response?.status === 409 && error.response?.data?.detail?.existing_candidate) {
           const existing = error.response.data.detail.existing_candidate;
@@ -262,6 +293,10 @@ const ResumeUpload = () => {
         score: candidate.score,
         recommendation: candidate.recommendation,
       });
+      // 添加到分析中列表
+      if (candidate.id && (!candidate.name || candidate.name === "未提取到信息")) {
+        setAnalyzingCandidates(prev => new Set([...prev, candidate.id]));
+      }
     } catch (error) {
       existingResults.push({
         fileName: pendingFile.name,
@@ -601,7 +636,7 @@ const ResumeUpload = () => {
             <h3 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>今日上传记录</h3>
             <Button size="small" danger onClick={async () => {
               try {
-                await axiosInstance.delete("/candidates/upload-records");
+                await axiosInstance.delete("/uploads/upload-records");
                 message.success("上传记录已清除");
                 fetchUploadRecords();
               } catch (error) {
@@ -625,14 +660,18 @@ const ResumeUpload = () => {
                 dataIndex: "candidate_name",
                 key: "candidate_name",
                 width: 120,
-                render: (name) => (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Avatar style={{ background: 'linear-gradient(135deg, #8B5CF6, #EC4899)', fontSize: 12 }}>
-                      {name?.charAt(0)}
-                    </Avatar>
-                    <span style={{ fontWeight: 500 }}>{name}</span>
-                  </div>
-                ),
+                render: (name, record) => {
+                  const isAnalyzing = analyzingCandidates.has(record.candidate_id);
+                  const displayName = isAnalyzing ? "正在分析中..." : (name || "未知");
+                  return (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <Avatar style={{ background: 'linear-gradient(135deg, #8B5CF6, #EC4899)', fontSize: 12 }}>
+                        {displayName?.charAt(0)}
+                      </Avatar>
+                      <span style={{ fontWeight: 500, color: isAnalyzing ? '#999' : 'inherit' }}>{displayName}</span>
+                    </div>
+                  );
+                },
               },
               {
                 title: "应聘岗位",
@@ -640,6 +679,17 @@ const ResumeUpload = () => {
                 key: "job_title",
                 width: 140,
                 render: (title) => title ? <Tag style={{ borderRadius: '20px', border: 'none', background: 'rgba(59,130,246,0.1)', color: '#3B82F6' }}>{title}</Tag> : <span style={{ color: '#999' }}>未分配</span>,
+              },
+              {
+                title: "作品状态",
+                dataIndex: "attachment_count",
+                key: "attachment_count",
+                width: 120,
+                render: (count) => (
+                  <Tag color={count > 0 ? 'green' : 'default'}>
+                    {count > 0 ? `已上传 ${count} 个` : '未上传'}
+                  </Tag>
+                ),
               },
               {
                 title: "作品文件",

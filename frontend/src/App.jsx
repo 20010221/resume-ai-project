@@ -18,6 +18,7 @@ import axiosInstance from "./utils/axiosInstance";
 import { useWebSocket } from "./hooks/useWebSocket";
 import { DataProvider } from "./contexts/DataContext";
 import ErrorBoundary from "./components/ErrorBoundary";
+import ReactQueryProvider from "./components/ReactQueryProvider";
 import "./App.css";
 import "./styles/theme.css";
 import dayjs from "dayjs";
@@ -182,6 +183,27 @@ const AppContent = () => {
     const interval = setInterval(fetchTodoCounts, 120000);
     return () => clearInterval(interval);
   }, [fetchTodoCounts, fetchAnnouncementList]);
+
+  useEffect(() => {
+    const fetchUnreadAnnouncementsOnLogin = async () => {
+      try {
+        const response = await axiosInstance.get('/announcements/unread');
+        if (response.data && response.data.length > 0) {
+          setTimeout(() => {
+            setSelectedAnnouncement(response.data[0]);
+            setAnnouncementDetailModalVisible(true);
+            if (response.data.length > 1) {
+              antMessage.info(`您有${response.data.length}条未读公告`);
+            }
+          }, 500);
+        }
+      } catch (error) {
+        console.error('获取未读公告失败:', error);
+      }
+    };
+
+    fetchUnreadAnnouncementsOnLogin();
+  }, []);
 
   useEffect(() => {
     const pendingAnnouncements = localStorage.getItem('pendingAnnouncements');
@@ -699,21 +721,23 @@ function App() {
         }}
       >
         <AntApp>
-          <DataProvider>
-          <Suspense fallback={<PageLoader />}>
-          <Routes>
-            <Route path="/login" element={<Login />} />
-            <Route
-              path="/*"
-              element={
-                <PrivateRoute>
-                  <AppContent />
-                </PrivateRoute>
-              }
-            />
-          </Routes>
-          </Suspense>
-          </DataProvider>
+          <ReactQueryProvider>
+            <DataProvider>
+              <Suspense fallback={<PageLoader />}>
+                <Routes>
+                  <Route path="/login" element={<Login />} />
+                  <Route
+                    path="/*"
+                    element={
+                      <PrivateRoute>
+                        <AppContent />
+                      </PrivateRoute>
+                    }
+                  />
+                </Routes>
+              </Suspense>
+            </DataProvider>
+          </ReactQueryProvider>
         </AntApp>
       </ConfigProvider>
     </Router>

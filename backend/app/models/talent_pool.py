@@ -26,8 +26,6 @@ class TalentPool:
                 query = query.eq("status", status)
             else:
                 query = query.eq("status", "active")
-            if job_id:
-                query = query.eq("job_id", job_id)
             if skills:
                 query = query.ilike("skills", f"%{skills}%")
             if score_min is not None:
@@ -37,8 +35,11 @@ class TalentPool:
             if name:
                 query = query.ilike("name", f"%{name}%")
             response = query.order("created_at", desc=True).execute()
-            logger.info(f"从Supabase筛选人才库列表成功，共{len(response.data)}条")
-            return [TalentPool._row_to_response(t) for t in response.data]
+            results = [TalentPool._row_to_response(t) for t in response.data]
+            if job_id:
+                results = [r for r in results if r.job_id == job_id]
+            logger.info(f"从Supabase筛选人才库列表成功，共{len(results)}条")
+            return results
         except Exception as e:
             logger.error(f"从Supabase筛选人才库列表失败: {str(e)}")
             raise Exception(f"筛选人才库列表失败: {str(e)}")
@@ -70,6 +71,11 @@ class TalentPool:
             source_candidate_id=row.get("source_candidate_id"),
             notes=row.get("notes"),
             blacklist_reason=row.get("blacklist_reason"),
+            interview_feedback=row.get("interview_feedback"),
+            hr_approval_comment=row.get("hr_approval_comment"),
+            interviewer_approval_comment=row.get("interviewer_approval_comment"),
+            boss_approval_comment=row.get("boss_approval_comment"),
+            hired_at=row.get("hired_at"),
             created_at=row.get("created_at"),
             updated_at=row.get("updated_at")
         )
@@ -88,7 +94,12 @@ class TalentPool:
                 "score": talent.score,
                 "source_candidate_id": talent.source_candidate_id,
                 "notes": talent.notes,
-                "blacklist_reason": talent.blacklist_reason
+                "blacklist_reason": talent.blacklist_reason,
+                "interview_feedback": talent.interview_feedback,
+                "hr_approval_comment": talent.hr_approval_comment,
+                "interviewer_approval_comment": talent.interviewer_approval_comment,
+                "boss_approval_comment": talent.boss_approval_comment,
+                "hired_at": talent.hired_at.isoformat() if talent.hired_at else None
             }
             response = supabase.table("talent_pool").insert(data).execute()
             if response.data:
@@ -114,6 +125,7 @@ class TalentPool:
                 "score": talent.score,
                 "notes": talent.notes,
                 "blacklist_reason": talent.blacklist_reason,
+                "hired_at": talent.hired_at.isoformat() if talent.hired_at else None,
             }
             for field, value in field_map.items():
                 if value is not None:
@@ -163,4 +175,9 @@ class TalentPool:
             }
         except Exception as e:
             logger.error(f"从Supabase获取人才库统计数据失败: {str(e)}")
-            raise Exception(f"获取人才库统计数据失败: {str(e)}")
+            return {
+                "total": 0,
+                "hiring_reserve": 0,
+                "outsource": 0,
+                "blacklisted": 0
+            }

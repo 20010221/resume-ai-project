@@ -9,6 +9,17 @@ const Login = () => {
   const [form] = Form.useForm();
   const navigate = useNavigate();
 
+  const checkUnreadAnnouncements = async () => {
+    try {
+      const response = await axiosInstance.get('/announcements/unread');
+      if (response.data && response.data.length > 0) {
+        localStorage.setItem('pendingAnnouncements', JSON.stringify(response.data));
+      }
+    } catch (error) {
+      console.error('检查未读公告失败:', error);
+    }
+  };
+
   const handleSubmit = async (values) => {
     try {
       setLoading(true);
@@ -24,6 +35,8 @@ const Login = () => {
             role: response.data.role,
           }),
         );
+
+        await checkUnreadAnnouncements();
 
         message.success("登录成功");
         navigate("/");

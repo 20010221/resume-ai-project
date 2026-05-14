@@ -1,21 +1,24 @@
 import { useState, useEffect, useCallback } from "react";
 import {
   Table, Tag, Button, Modal, Form, Input, Select, Space, Card, Row, Col,
-  Statistic, Tabs, Popconfirm, Descriptions, Avatar, Tooltip, InputNumber, message
+  Statistic, Tabs, Popconfirm, Descriptions, Avatar, Tooltip, InputNumber, App
 } from "antd";
 import {
   PlusOutlined, EditOutlined, StopOutlined, UndoOutlined,
   SwapOutlined, DeleteOutlined, SearchOutlined, UserOutlined,
-  TeamOutlined, DatabaseOutlined, WarningOutlined, StarOutlined
+  TeamOutlined, DatabaseOutlined, WarningOutlined, StarOutlined,
+  CheckCircleOutlined, FileTextOutlined
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import axiosInstance from "../../utils/axiosInstance";
 import { useWebSocket } from "../../hooks/useWebSocket";
+import { useMessage } from "../../hooks/useMessage";
 import "../../styles/theme.css";
 
 const { Option } = Select;
 
 const TalentPool = () => {
+  const message = useMessage();
   const [talents, setTalents] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -28,8 +31,10 @@ const TalentPool = () => {
   const [addModalVisible, setAddModalVisible] = useState(false);
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [blacklistModalVisible, setBlacklistModalVisible] = useState(false);
+  const [interviewModalVisible, setInterviewModalVisible] = useState(false);
   const [editingTalent, setEditingTalent] = useState(null);
   const [blacklistTalent, setBlacklistTalent] = useState(null);
+  const [interviewTalent, setInterviewTalent] = useState(null);
   const [addForm] = Form.useForm();
   const [editForm] = Form.useForm();
   const [blacklistReason, setBlacklistReason] = useState("");
@@ -152,6 +157,18 @@ const TalentPool = () => {
     }
   };
 
+  const handleHire = async (id) => {
+    try {
+      const response = await axiosInstance.put(`/talent-pool/${id}/hire`);
+      message.success("录用成功，已创建候选人记录，状态为待通知入职");
+      fetchTalents();
+      fetchStats();
+    } catch (error) {
+      const errorMsg = error.response?.data?.detail || "录用失败";
+      message.error(errorMsg);
+    }
+  };
+
   const handleToCandidate = async (id) => {
     try {
       await axiosInstance.post(`/talent-pool/${id}/to-candidate`);
@@ -186,6 +203,11 @@ const TalentPool = () => {
       notes: record.notes,
     });
     setEditModalVisible(true);
+  };
+
+  const openInterviewModal = (record) => {
+    setInterviewTalent(record);
+    setInterviewModalVisible(true);
   };
 
   const getJobTitle = (jobId) => {
@@ -289,22 +311,47 @@ const TalentPool = () => {
       dataIndex: "status",
       key: "status",
       width: 90,
-      render: (status) => (
-        <Tag style={{ borderRadius: '20px', border: 'none', padding: '4px 12px', background: status === 'active' ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)', color: status === 'active' ? '#10B981' : '#EF4444' }}>
-          {status === 'active' ? '活跃' : '黑名单'}
-        </Tag>
-      ),
+      render: (status) => {
+        let color = '#10B981';
+        let text = '活跃';
+        if (status === 'blacklisted') {
+          color = '#EF4444';
+          text = '黑名单';
+        } else if (status === 'hired') {
+          color = '#8B5CF6';
+          text = '已录用';
+        }
+        return (
+          <Tag style={{ borderRadius: '20px', border: 'none', padding: '4px 12px', background: `${color}15`, color }}>
+            {text}
+          </Tag>
+        );
+      },
     },
     {
       title: "操作",
       key: "action",
-      width: 180,
+      width: 200,
       render: (_, record) => (
         <Space size="small">
-          <Tooltip title="编辑">
-            <Button type="text" icon={<EditOutlined style={{ color: '#8B5CF6' }} />} size="small" onClick={() => openEditModal(record)} />
-          </Tooltip>
-          {record.status === "active" && (
+          {record.status === "active" && record.category === "hiring_reserve" && !record.hired_at && (
+            <>
+              <Tooltip title="录用">
+                <Popconfirm title="确定录用该人才？" onConfirm={() => handleHire(record.id)} okText="确定" cancelText="取消">
+                  <Button type="text" icon={<CheckCircleOutlined style={{ color: '#10B981' }} />} size="small" />
+                </Popconfirm>
+              </Tooltip>
+              <Tooltip title="查看面试评价">
+                <Button type="text" icon={<FileTextOutlined style={{ color: '#3B82F6' }} />} size="small" onClick={() => openInterviewModal(record)} />
+              </Tooltip>
+            </>
+          )}
+          {record.status === "active" && record.category === "outsource" && (
+            <Tooltip title="编辑">
+              <Button type="text" icon={<EditOutlined style={{ color: '#8B5CF6' }} />} size="small" onClick={() => openEditModal(record)} />
+            </Tooltip>
+          )}
+          {record.status === "active" && !record.hired_at && (
             <Tooltip title="加入黑名单">
               <Button type="text" icon={<StopOutlined style={{ color: '#EF4444' }} />} size="small" onClick={() => { setBlacklistTalent(record); setBlacklistModalVisible(true); }} />
             </Tooltip>
@@ -316,14 +363,14 @@ const TalentPool = () => {
               </Popconfirm>
             </Tooltip>
           )}
-          {record.status === "active" && record.category === "hiring_reserve" && (
+          {record.status === "active" && record.category === "hiring_reserve" && !record.hired_at && (
             <Tooltip title="转回候选人">
               <Popconfirm title="确定将此人才转回候选人管理？" onConfirm={() => handleToCandidate(record.id)} okText="确定" cancelText="取消">
                 <Button type="text" icon={<SwapOutlined style={{ color: '#3B82F6' }} />} size="small" />
               </Popconfirm>
             </Tooltip>
           )}
-          {record.status === "active" && (
+          {record.status === "active" && !record.hired_at && (
             <Popconfirm title="确定删除该人才记录？" onConfirm={() => handleDelete(record.id)} okText="确定" cancelText="取消">
               <Tooltip title="删除">
                 <Button type="text" danger icon={<DeleteOutlined />} size="small" />
@@ -386,7 +433,7 @@ const TalentPool = () => {
             style={{ width: 160 }}
             placeholder="搜索姓名"
             allowClear
-            suffixIcon={<SearchOutlined />}
+            suffix={<SearchOutlined />}
           />
           <Select
             value={selectedJobId}
@@ -445,7 +492,7 @@ const TalentPool = () => {
           loading={loading}
           pagination={{ pageSize: 10, showTotal: (total) => `共 ${total} 条` }}
           locale={{ emptyText: "暂无人才库数据" }}
-          scroll={{ x: 1300 }}
+          scroll={{ x: 1400 }}
         />
       </div>
 
@@ -543,6 +590,34 @@ const TalentPool = () => {
           rows={3}
           placeholder="请填写加入黑名单的原因（必填）"
         />
+      </Modal>
+
+      <Modal
+        title={`面试评价 - ${interviewTalent?.name || ''}`}
+        open={interviewModalVisible}
+        onCancel={() => { setInterviewModalVisible(false); setInterviewTalent(null); }}
+        footer={null}
+        width={600}
+      >
+        {interviewTalent && (
+          <Descriptions column={1} bordered>
+            <Descriptions.Item label="面试反馈">
+              {interviewTalent.interview_feedback || "无"}
+            </Descriptions.Item>
+            <Descriptions.Item label="HR 审批意见">
+              {interviewTalent.hr_approval_comment || "无"}
+            </Descriptions.Item>
+            <Descriptions.Item label="面试官审批意见">
+              {interviewTalent.interviewer_approval_comment || "无"}
+            </Descriptions.Item>
+            <Descriptions.Item label="老板审批意见">
+              {interviewTalent.boss_approval_comment || "无"}
+            </Descriptions.Item>
+            <Descriptions.Item label="备注">
+              {interviewTalent.notes || "无"}
+            </Descriptions.Item>
+          </Descriptions>
+        )}
       </Modal>
     </div>
   );

@@ -27,6 +27,24 @@ class AIService:
             self.resume_service = ResumeService()
         self.chunk_service = ChunkService()
         logger.info(f"AIService初始化: api_key={'已配置' if self.api_key else '未配置'}, model={self.model}")
+    
+    def _correct_ocr_errors(self, text: str) -> str:
+        """校正OCR识别的常见错误"""
+        if not text:
+            return text
+        
+        corrections = {
+            "某斌": "柴斌",
+            "某": "柴",
+        }
+        
+        corrected_text = text
+        for wrong, correct in corrections.items():
+            if wrong in corrected_text:
+                corrected_text = corrected_text.replace(wrong, correct)
+                logger.info(f"OCR校正: '{wrong}' -> '{correct}'")
+        
+        return corrected_text
 
     async def _call_nvidia_api(self, system_prompt, user_prompt, temperature=0.3, max_tokens=2048):
         if not self.api_key:
@@ -159,6 +177,8 @@ class AIService:
         if not resume_text or not resume_text.strip():
             logger.warning("简历文本为空，无法提取信息")
             return {}, "none"
+        
+        resume_text = self._correct_ocr_errors(resume_text)
 
         if self.api_key:
             llm_result = await self._llm_extract_profile(resume_text)

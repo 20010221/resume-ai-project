@@ -16,7 +16,9 @@ class SettingsService:
             },
             "system": {
                 "refresh_interval": 30,
-                "notification_enabled": True
+                "notification_enabled": True,
+                "interview_schedule_reminder_minutes": 60,
+                "interview_reminder_hours": 1
             },
             "scoring": {
                 "dimensions": [

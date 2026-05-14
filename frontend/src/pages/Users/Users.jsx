@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react'
-import { Table, Button, Modal, Form, Input, message, Popconfirm, Tag, Space, Select, Avatar, Tooltip } from 'antd'
+import { Table, Button, Modal, Form, Input, App, Popconfirm, Tag, Space, Select, Avatar, Tooltip } from 'antd'
 import { PlusOutlined, DeleteOutlined, KeyOutlined, UserOutlined, SearchOutlined, EditOutlined, SaveOutlined, CloseOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
 import axiosInstance from '../../utils/axiosInstance'
+import { useMessage } from '../../hooks/useMessage'
 import '../../styles/theme.css'
 
 dayjs.extend(utc)
@@ -11,6 +12,7 @@ dayjs.extend(utc)
 const { Option } = Select
 
 const Users = () => {
+  const message = useMessage();
   const [users, setUsers] = useState([])
   const [loading, setLoading] = useState(false)
   const [modalVisible, setModalVisible] = useState(false)

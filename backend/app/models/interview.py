@@ -5,125 +5,6 @@ from app.schemas.interview import InterviewCreate, InterviewUpdate, InterviewRes
 logger = logging.getLogger(__name__)
 
 
-def _build_response_with_job_data(interview_row, include_salary: bool = True):
-    """构建面试响应，关联job表获取待遇信息"""
-    approval_status = None
-    hr_name = None
-    hr_approved_by = None
-    hr_approved_at = None
-    hr_approval_comment = None
-    interviewer_approved_by = None
-    interviewer_approved_at = None
-    interviewer_approval_comment = None
-    boss_approved_by = None
-    boss_approved_at = None
-    boss_approval_comment = None
-    candidate_id = None
-    interview_status = None
-    reminder_enabled = None
-    reminder_date = None
-    status_note = None
-    available_time_note = None
-
-    if isinstance(interview_row, dict):
-        approval_status = interview_row.get("approval_status")
-        hr_name = interview_row.get("hr_name")
-        hr_approved_by = interview_row.get("hr_approved_by")
-        hr_approved_at = interview_row.get("hr_approved_at")
-        hr_approval_comment = interview_row.get("hr_approval_comment")
-        interviewer_approved_by = interview_row.get("interviewer_approved_by")
-        interviewer_approved_at = interview_row.get("interviewer_approved_at")
-        interviewer_approval_comment = interview_row.get("interviewer_approval_comment")
-        boss_approved_by = interview_row.get("boss_approved_by")
-        boss_approved_at = interview_row.get("boss_approved_at")
-        boss_approval_comment = interview_row.get("boss_approval_comment")
-        candidate_id = interview_row.get("candidate_id")
-        interview_status = interview_row.get("interview_status")
-        reminder_enabled = interview_row.get("reminder_enabled")
-        reminder_date = interview_row.get("reminder_date")
-        status_note = interview_row.get("status_note")
-        available_time_note = interview_row.get("available_time_note")
-    else:
-        keys = interview_row.keys() if hasattr(interview_row, 'keys') else []
-        approval_status = interview_row["approval_status"] if "approval_status" in keys else None
-        hr_name = interview_row["hr_name"] if "hr_name" in keys else None
-        hr_approved_by = interview_row["hr_approved_by"] if "hr_approved_by" in keys else None
-        hr_approved_at = interview_row["hr_approved_at"] if "hr_approved_at" in keys else None
-        hr_approval_comment = interview_row["hr_approval_comment"] if "hr_approval_comment" in keys else None
-        interviewer_approved_by = interview_row["interviewer_approved_by"] if "interviewer_approved_by" in keys else None
-        interviewer_approved_at = interview_row["interviewer_approved_at"] if "interviewer_approved_at" in keys else None
-        interviewer_approval_comment = interview_row["interviewer_approval_comment"] if "interviewer_approval_comment" in keys else None
-        boss_approved_by = interview_row["boss_approved_by"] if "boss_approved_by" in keys else None
-        boss_approved_at = interview_row["boss_approved_at"] if "boss_approved_at" in keys else None
-        boss_approval_comment = interview_row["boss_approval_comment"] if "boss_approval_comment" in keys else None
-        candidate_id = interview_row["candidate_id"] if "candidate_id" in keys else None
-        interview_status = interview_row["interview_status"] if "interview_status" in keys else None
-        reminder_enabled = interview_row["reminder_enabled"] if "reminder_enabled" in keys else None
-        reminder_date = interview_row["reminder_date"] if "reminder_date" in keys else None
-        status_note = interview_row["status_note"] if "status_note" in keys else None
-        available_time_note = interview_row["available_time_note"] if "available_time_note" in keys else None
-
-    salary_range = None
-    if include_salary and candidate_id:
-        try:
-            candidate_resp = supabase.table("candidates").select("job_id").eq("id", candidate_id).execute()
-            if candidate_resp.data:
-                job_id = candidate_resp.data[0].get("job_id")
-                if job_id:
-                    job_resp = supabase.table("jobs").select("salary_range").eq("id", job_id).execute()
-                    if job_resp.data:
-                        salary_range = job_resp.data[0].get("salary_range")
-        except Exception as e:
-            logger.warning(f"获取岗位待遇信息失败: {e}")
-
-    def _get_val(key, default=None):
-        if isinstance(interview_row, dict):
-            return interview_row.get(key, default)
-        return interview_row[key] if key in (interview_row.keys() if hasattr(interview_row, 'keys') else []) else default
-
-    interviewers = _get_val("interviewers")
-    if not interviewers:
-        interviewer_val = _get_val("interviewer")
-        interviewers = [interviewer_val] if interviewer_val else None
-
-    base_data = {
-        "id": _get_val("id"),
-        "candidate_id": _get_val("candidate_id"),
-        "interviewer": _get_val("interviewer"),
-        "interviewers": interviewers,
-        "interview_date": _get_val("interview_date"),
-        "interview_type": _get_val("interview_type", "初试"),
-        "interview_format": _get_val("interview_format", "线下"),
-        "meeting_link": _get_val("meeting_link"),
-        "cancel_reason": _get_val("cancel_reason"),
-        "confirmation_status": _get_val("confirmation_status", "待确认"),
-        "feedback": _get_val("feedback"),
-        "result": _get_val("result"),
-        "rejection_reason": _get_val("rejection_reason"),
-        "rejection_details": _get_val("rejection_details"),
-        "onboarding_date": _get_val("onboarding_date"),
-        "approval_status": approval_status,
-        "hr_name": hr_name,
-        "hr_approved_by": hr_approved_by,
-        "hr_approved_at": hr_approved_at,
-        "hr_approval_comment": hr_approval_comment,
-        "interviewer_approved_by": interviewer_approved_by,
-        "interviewer_approved_at": interviewer_approved_at,
-        "interviewer_approval_comment": interviewer_approval_comment,
-        "boss_approved_by": boss_approved_by,
-        "boss_approved_at": boss_approved_at,
-        "boss_approval_comment": boss_approval_comment,
-        "salary_range": salary_range,
-        "interview_status": interview_status if interview_status is not None else '待安排',
-        "reminder_enabled": reminder_enabled if reminder_enabled is not None else False,
-        "reminder_date": reminder_date,
-        "status_note": status_note,
-        "available_time_note": available_time_note,
-    }
-
-    return InterviewResponse(**base_data)
-
-
 class Interview:
     @staticmethod
     def _row_to_response(interview):
@@ -138,11 +19,8 @@ class Interview:
         boss_approved_by = None
         boss_approved_at = None
         boss_approval_comment = None
-
-        def _get_val(key, default=None):
-            if isinstance(interview, dict):
-                return interview.get(key, default)
-            return interview[key] if key in (interview.keys() if hasattr(interview, 'keys') else []) else default
+        interview_round = None
+        retest_status = None
 
         if isinstance(interview, dict):
             approval_status = interview.get("approval_status")
@@ -156,6 +34,33 @@ class Interview:
             boss_approved_by = interview.get("boss_approved_by")
             boss_approved_at = interview.get("boss_approved_at")
             boss_approval_comment = interview.get("boss_approval_comment")
+            interview_round = interview.get("interview_round", "初试")
+            retest_status = interview.get("retest_status")
+            return InterviewResponse(
+                id=interview.get("id"),
+                candidate_id=interview.get("candidate_id"),
+                interviewer=interview.get("interviewer"),
+                interview_date=interview.get("interview_date"),
+                interview_type=interview.get("interview_type"),
+                feedback=interview.get("feedback"),
+                result=interview.get("result"),
+                rejection_reason=interview.get("rejection_reason"),
+                rejection_details=interview.get("rejection_details"),
+                onboarding_date=interview.get("onboarding_date"),
+                approval_status=approval_status,
+                hr_name=hr_name,
+                hr_approved_by=hr_approved_by,
+                hr_approved_at=hr_approved_at,
+                hr_approval_comment=hr_approval_comment,
+                interviewer_approved_by=interviewer_approved_by,
+                interviewer_approved_at=interviewer_approved_at,
+                interviewer_approval_comment=interviewer_approval_comment,
+                boss_approved_by=boss_approved_by,
+                boss_approved_at=boss_approved_at,
+                boss_approval_comment=boss_approval_comment,
+                interview_round=interview_round,
+                retest_status=retest_status,
+            )
         else:
             keys = interview.keys() if hasattr(interview, 'keys') else []
             approval_status = interview["approval_status"] if "approval_status" in keys else None
@@ -169,63 +74,40 @@ class Interview:
             boss_approved_by = interview["boss_approved_by"] if "boss_approved_by" in keys else None
             boss_approved_at = interview["boss_approved_at"] if "boss_approved_at" in keys else None
             boss_approval_comment = interview["boss_approval_comment"] if "boss_approval_comment" in keys else None
-
-        interviewers = _get_val("interviewers")
-        if not interviewers:
-            interviewer_val = _get_val("interviewer")
-            interviewers = [interviewer_val] if interviewer_val else None
-
-        return InterviewResponse(
-            id=_get_val("id"),
-            candidate_id=_get_val("candidate_id"),
-            interviewer=_get_val("interviewer"),
-            interviewers=interviewers,
-            interview_date=_get_val("interview_date"),
-            interview_type=_get_val("interview_type", "初试"),
-            interview_format=_get_val("interview_format", "线下"),
-            meeting_link=_get_val("meeting_link"),
-            cancel_reason=_get_val("cancel_reason"),
-            confirmation_status=_get_val("confirmation_status", "待确认"),
-            feedback=_get_val("feedback"),
-            result=_get_val("result"),
-            rejection_reason=_get_val("rejection_reason"),
-            rejection_details=_get_val("rejection_details"),
-            onboarding_date=_get_val("onboarding_date"),
-            approval_status=approval_status,
-            hr_name=hr_name,
-            hr_approved_by=hr_approved_by,
-            hr_approved_at=hr_approved_at,
-            hr_approval_comment=hr_approval_comment,
-            interviewer_approved_by=interviewer_approved_by,
-            interviewer_approved_at=interviewer_approved_at,
-            interviewer_approval_comment=interviewer_approval_comment,
-            boss_approved_by=boss_approved_by,
-            boss_approved_at=boss_approved_at,
-            boss_approval_comment=boss_approval_comment,
-            interview_status=_get_val("interview_status", "待安排"),
-            reminder_enabled=_get_val("reminder_enabled", False),
-            reminder_date=_get_val("reminder_date"),
-            status_note=_get_val("status_note"),
-            available_time_note=_get_val("available_time_note"),
-        )
+            interview_round = interview["interview_round"] if "interview_round" in keys else "初试"
+            retest_status = interview["retest_status"] if "retest_status" in keys else None
+            return InterviewResponse(
+                id=interview["id"],
+                candidate_id=interview["candidate_id"],
+                interviewer=interview["interviewer"],
+                interview_date=interview["interview_date"] if "interview_date" in keys else None,
+                interview_type=interview["interview_type"] if "interview_type" in keys else None,
+                feedback=interview["feedback"] if "feedback" in keys else None,
+                result=interview["result"] if "result" in keys else None,
+                rejection_reason=interview["rejection_reason"] if "rejection_reason" in keys else None,
+                rejection_details=interview["rejection_details"] if "rejection_details" in keys else None,
+                onboarding_date=interview["onboarding_date"] if "onboarding_date" in keys else None,
+                approval_status=approval_status,
+                hr_name=hr_name,
+                hr_approved_by=hr_approved_by,
+                hr_approved_at=hr_approved_at,
+                hr_approval_comment=hr_approval_comment,
+                interviewer_approved_by=interviewer_approved_by,
+                interviewer_approved_at=interviewer_approved_at,
+                interviewer_approval_comment=interviewer_approval_comment,
+                boss_approved_by=boss_approved_by,
+                boss_approved_at=boss_approved_at,
+                boss_approval_comment=boss_approval_comment,
+                interview_round=interview_round,
+                retest_status=retest_status,
+            )
 
     @staticmethod
-    def get_all(page: int = None, page_size: int = None):
+    def get_all():
         try:
-            query = supabase.table("interviews").select("*", count="exact").order("interview_date", desc=True)
-            if page is not None and page_size is not None:
-                start = (page - 1) * page_size
-                end = start + page_size - 1
-                query = query.range(start, end)
-            response = query.execute()
-            total = response.count if hasattr(response, 'count') and response.count is not None else len(response.data)
-            logger.info(f"从Supabase获取面试列表成功，共{total}条，当前页{page}条数{len(response.data)}")
-            return {
-                "items": [Interview._row_to_response(i) for i in response.data],
-                "total": total,
-                "page": page,
-                "page_size": page_size
-            }
+            response = supabase.table("interviews").select("*").order("interview_date", desc=True).execute()
+            logger.info(f"从Supabase获取面试列表成功，共{len(response.data)}条")
+            return [Interview._row_to_response(i) for i in response.data]
         except Exception as e:
             logger.error(f"从Supabase获取面试列表失败: {str(e)}")
             raise Exception(f"获取面试列表失败: {str(e)}")
@@ -245,34 +127,20 @@ class Interview:
     @staticmethod
     def create(interview: InterviewCreate):
         try:
-            interviewer_value = None
-            if interview.interviewers and len(interview.interviewers) > 0:
-                interviewer_value = "、".join(interview.interviewers)
-            elif interview.interviewer:
-                interviewer_value = interview.interviewer
-
             data = {
-                "candidate_id": interview.candidate_id,
-                "hr_name": interview.hr_name,
-                "interviewer": interviewer_value,
-                "interviewers": interview.interviewers if interview.interviewers else None,
-                "interview_date": interview.interview_date,
-                "interview_type": interview.interview_type or "初试",
-                "interview_format": interview.interview_format,
-                "meeting_link": interview.meeting_link,
-                "cancel_reason": interview.cancel_reason,
-                "confirmation_status": interview.confirmation_status,
-                "feedback": interview.feedback,
-                "result": interview.result,
-                "rejection_reason": interview.rejection_reason,
-                "rejection_details": interview.rejection_details,
-                "onboarding_date": interview.onboarding_date,
-                "interview_status": interview.interview_status,
-                "reminder_enabled": interview.reminder_enabled,
-                "reminder_date": interview.reminder_date,
-                "status_note": interview.status_note,
-                "available_time_note": interview.available_time_note,
-            }
+            "candidate_id": interview.candidate_id,
+            "hr_name": interview.hr_name,
+            "interviewer": interview.interviewer,
+            "interview_date": interview.interview_date,
+            "interview_type": interview.interview_type,
+            "feedback": interview.feedback,
+            "result": interview.result,
+            "rejection_reason": interview.rejection_reason,
+            "rejection_details": interview.rejection_details,
+            "onboarding_date": interview.onboarding_date,
+            "interview_round": interview.interview_round or "初试",
+            "retest_status": interview.retest_status,
+        }
             response = supabase.table("interviews").insert(data).execute()
             if response.data:
                 logger.info(f"在Supabase创建面试成功，ID={response.data[0]['id']}")
@@ -286,26 +154,17 @@ class Interview:
     def update(interview_id, interview: InterviewUpdate):
         try:
             update_data = {}
-
-            if interview.interviewers is not None and len(interview.interviewers) > 0:
-                update_data["interviewer"] = "、".join(interview.interviewers)
-                update_data["interviewers"] = interview.interviewers
-            elif interview.interviewer is not None:
-                update_data["interviewer"] = interview.interviewer
-
             field_map = {
-                "interviewers": interview.interviewers,
+                "interviewer": interview.interviewer,
                 "interview_date": interview.interview_date,
                 "interview_type": interview.interview_type,
-                "interview_format": interview.interview_format,
-                "meeting_link": interview.meeting_link,
-                "cancel_reason": interview.cancel_reason,
-                "confirmation_status": interview.confirmation_status,
                 "feedback": interview.feedback,
                 "result": interview.result,
                 "rejection_reason": interview.rejection_reason,
                 "rejection_details": interview.rejection_details,
                 "onboarding_date": interview.onboarding_date,
+                "interview_round": interview.interview_round,
+                "retest_status": interview.retest_status,
                 "approval_status": interview.approval_status,
                 "hr_name": interview.hr_name,
                 "hr_approved_by": interview.hr_approved_by,
@@ -317,11 +176,6 @@ class Interview:
                 "boss_approved_by": interview.boss_approved_by,
                 "boss_approved_at": interview.boss_approved_at,
                 "boss_approval_comment": interview.boss_approval_comment,
-                "interview_status": interview.interview_status,
-                "reminder_enabled": interview.reminder_enabled,
-                "reminder_date": interview.reminder_date,
-                "status_note": interview.status_note,
-                "available_time_note": interview.available_time_note,
             }
 
             for field, value in field_map.items():

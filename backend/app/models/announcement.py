@@ -59,7 +59,7 @@ class Announcement:
     @staticmethod
     def get_all() -> List['Announcement']:
         try:
-            response = supabase.table("announcements").select("*").order("publish_time", desc=True).execute()
+            response = supabase.table("announcements").select("*").eq("is_active", True).order("publish_time", desc=True).execute()
             return [Announcement._row_to_announcement(item) for item in response.data]
         except Exception as e:
             logger.error(f"获取公告列表失败: {e}")
@@ -154,7 +154,7 @@ class Announcement:
             announcements = []
             for item in response.data:
                 target_roles = item.get("target_roles") or []
-                if not target_roles or role in target_roles:
+                if not target_roles or len(target_roles) == 0 or role in target_roles:
                     announcements.append(Announcement._row_to_announcement(item))
             return announcements
         except Exception as e:

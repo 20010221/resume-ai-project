@@ -35,12 +35,12 @@ async def create_job(job: JobCreate, current_user: dict = Depends(require_role("
         raise HTTPException(status_code=500, detail=f"创建岗位失败: {str(e)}")
 
 @router.get("/", response_model=List[JobSchema])
-async def get_jobs(category: Optional[str] = None, search: Optional[str] = None, current_user: dict = Depends(get_current_user)):
+async def get_jobs(category: Optional[str] = None, search: Optional[str] = None, online_only: bool = False, current_user: dict = Depends(get_current_user)):
     try:
         if category:
-            jobs = Job.get_by_category(category)
+            jobs = Job.get_by_category(category, online_only=online_only)
         else:
-            jobs = Job.get_all(search=search)
+            jobs = Job.get_all(search=search, online_only=online_only)
         return [job.to_dict() for job in jobs]
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"获取岗位列表失败: {str(e)}")
@@ -58,7 +58,7 @@ async def get_job(job_id: int, current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=500, detail=f"获取岗位详情失败: {str(e)}")
 
 @router.put("/{job_id}", response_model=JobSchema)
-async def update_job(job_id: int, job: JobUpdate, current_user: dict = Depends(require_role("director"))):
+async def update_job(job_id: int, job: JobUpdate, current_user: dict = Depends(require_roles(["director", "hr"]))):
     try:
         existing_job = Job.get_by_id(job_id)
         if not existing_job:
@@ -72,7 +72,8 @@ async def update_job(job_id: int, job: JobUpdate, current_user: dict = Depends(r
             job_category=job.job_category if job.job_category is not None else existing_job.job_category,
             experience=job.experience if job.experience is not None else existing_job.experience,
             education=job.education if job.education is not None else existing_job.education,
-            status=job.status
+            status=job.status,
+            interview_rounds=job.interview_rounds
         )
         await manager.broadcast("job_updated", "jobs")
         return updated_job.to_dict()

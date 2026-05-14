@@ -15,6 +15,11 @@ class TalentPoolBase(BaseModel):
     source_candidate_id: Optional[int] = None
     notes: Optional[str] = None
     blacklist_reason: Optional[str] = None
+    interview_feedback: Optional[str] = None
+    hr_approval_comment: Optional[str] = None
+    interviewer_approval_comment: Optional[str] = None
+    boss_approval_comment: Optional[str] = None
+    hired_at: Optional[datetime] = None
 
 
 class TalentPoolCreate(TalentPoolBase):
@@ -32,6 +37,7 @@ class TalentPoolUpdate(BaseModel):
     score: Optional[int] = None
     notes: Optional[str] = None
     blacklist_reason: Optional[str] = None
+    hired_at: Optional[datetime] = None
 
 
 class TalentPoolResponse(TalentPoolBase):

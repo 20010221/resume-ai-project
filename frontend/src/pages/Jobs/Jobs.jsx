@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Button, Modal, Form, Input, message, Space, Select, Row, Col, Tag, Popconfirm, Tooltip, Pagination, Switch, Table } from 'antd'
+import { Button, Modal, Form, Input, App, Space, Select, Row, Col, Tag, Popconfirm, Tooltip, Pagination, Switch, Table } from 'antd'
 import {
   PlusOutlined, EditOutlined, DeleteOutlined, EyeOutlined, CopyOutlined,
   EnvironmentOutlined, TeamOutlined, BookOutlined,
   AppstoreOutlined, UnorderedListOutlined, SearchOutlined, FileTextOutlined
 } from '@ant-design/icons'
 import axiosInstance from '../../utils/axiosInstance'
+import { useMessage } from '../../hooks/useMessage'
 import { useWebSocket } from '../../hooks/useWebSocket'
 import '../../styles/theme.css'
 import dayjs from 'dayjs'
@@ -17,6 +18,7 @@ const { Option } = Select
 const { TextArea } = Input
 
 const Jobs = () => {
+  const message = useMessage();
   const [jobs, setJobs] = useState([])
   const [loading, setLoading] = useState(false)
   const [modalVisible, setModalVisible] = useState(false)

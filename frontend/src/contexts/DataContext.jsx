@@ -1,5 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import axiosInstance from '../utils/axiosInstance';
+import { queryKeys } from '../utils/queryClient';
 
 const DataContext = createContext(null);
 
@@ -16,6 +18,7 @@ export const DataProvider = ({ children }) => {
   const [interviewerNames, setInterviewerNames] = useState([]);
   const [hrNames, setHrNames] = useState([]);
   const [loaded, setLoaded] = useState(false);
+  const queryClient = useQueryClient();
 
   const refreshAll = useCallback(async () => {
     try {
@@ -60,6 +63,13 @@ export const DataProvider = ({ children }) => {
     }
   }, []);
 
+  // [ENHANCE] 失效所有相关查询的辅助方法
+  const invalidateAll = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: queryKeys.jobs() });
+    queryClient.invalidateQueries({ queryKey: queryKeys.interviewerNames() });
+    queryClient.invalidateQueries({ queryKey: queryKeys.hrNames() });
+  }, [queryClient]);
+
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
@@ -73,6 +83,7 @@ export const DataProvider = ({ children }) => {
     refreshJobs,
     refreshInterviewerNames,
     refreshHrNames,
+    invalidateAll, // [ENHANCE] 新增：失效所有查询
   };
 
   return (
